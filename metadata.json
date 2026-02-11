@@ -1,5 +1,0 @@
-{
-  "name": "Katamari Structure Builder",
-  "description": "A PS2-inspired stacking game where you prompt Gemini to generate 3D objects to build the tallest, most creative tower possible. Features physics, retro aesthetics, and scoring.",
-  "requestFramePermissions": []
-}

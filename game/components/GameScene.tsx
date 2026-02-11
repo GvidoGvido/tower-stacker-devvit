@@ -1,0 +1,730 @@
+import React, { useRef, useCallback, useMemo, useState, Component, type ReactNode, type ErrorInfo } from 'react';
+import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
+import { Physics, usePlaneBody } from '../services/mainThreadPhysics';
+import { OrbitControls, Stars, Float, Html } from '@react-three/drei';
+import * as THREE from 'three';
+import PhysicsObject from './PhysicsObject';
+import { FloorObject, StackerObject, ShapeType, getLabelY } from '../types';
+import { CrumbleEffects } from './CrumbleEffects';
+import { getMaxHeight, hasAnyFallen, isSettled } from '../services/physicsStore';
+
+// Towersphere height defined inside the Towersphere component
+
+// ═══════ ERROR BOUNDARY ═══════
+// Catches render errors so the Canvas doesn't silently die
+class SceneErrorBoundary extends Component<
+  { children: ReactNode; fallback?: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[SceneErrorBoundary]', error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        this.props.fallback ?? (
+          <div style={{
+            position: 'absolute', inset: 0, display: 'flex', alignItems: 'center',
+            justifyContent: 'center', background: '#050010', color: '#ff69b4',
+            fontFamily: 'monospace', padding: 32, textAlign: 'center',
+          }}>
+            <div>
+              <h2 style={{ color: '#ff00ff', marginBottom: 12 }}>Render Error</h2>
+              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, color: '#ccc' }}>
+                {this.state.error.message}
+              </pre>
+            </div>
+          </div>
+        )
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// Wraps the Physics subtree — if cannon Workers are blocked, the rest
+// of the scene still renders.
+class PhysicsErrorBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error) { console.error('[Physics failed]', error); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+interface DropEffect {
+  position: [number, number, number];
+  key: number;
+}
+
+interface GameSceneProps {
+  floorObjects: FloorObject[];
+  stackedObjects: StackerObject[];
+  heldObject: FloorObject | null;
+  onPickUp: (objectId: string) => void;
+  onPickUpStacked: (objectId: string) => void;
+  onDrop: (position: [number, number, number]) => void;
+  crumbleEffect: boolean;
+  onPhysicsUpdate: (height: number, fallen: boolean, settled: boolean) => void;
+  currentHeight: number;
+  dropEffect: DropEffect | null;
+}
+
+// ═══════ SHAPE GEOMETRY HELPER ═══════
+const ShapeGeometry = ({ type, args }: { type: ShapeType; args: number[] }) => {
+  switch (type) {
+    case 'box': return <boxGeometry args={args as any} />;
+    case 'sphere': return <sphereGeometry args={args as any} />;
+    case 'cylinder': return <cylinderGeometry args={args as any} />;
+    case 'cone': return <coneGeometry args={args as any} />;
+    case 'torus': return <torusGeometry args={args as any} />;
+    default: return <boxGeometry args={[1, 1, 1]} />;
+  }
+};
+
+// ═══════ GROUND ═══════
+const Ground = () => {
+  const ref = usePlaneBody(() => ({
+    rotation: [-Math.PI / 2, 0, 0],
+    position: [0, -0.5, 0],
+    type: 'Static' as const,
+  }));
+  return (
+    <group>
+      <mesh ref={ref as any} receiveShadow position={[0, -0.5, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[200, 200]} />
+        <meshStandardMaterial color="#1a0033" roughness={0.8} metalness={0.2} />
+      </mesh>
+      <NeonGrid />
+    </group>
+  );
+};
+
+const NeonGrid = () => {
+  const geometry = useMemo(() => {
+    const points: number[] = [];
+    const size = 100;
+    const step = 2.5;
+    for (let i = -size; i <= size; i += step) {
+      points.push(-size, 0, i, size, 0, i);
+      points.push(i, 0, -size, i, 0, size);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+    return geo;
+  }, []);
+
+  return (
+    <lineSegments geometry={geometry} position={[0, -0.48, 0]}>
+      <lineBasicMaterial color="#660088" transparent opacity={0.4} />
+    </lineSegments>
+  );
+};
+
+// ═══════ FLOOR OBJECT (clickable, non-physics) ═══════
+const FloorObjectMesh = ({ object, onClick, interactive }: {
+  object: FloorObject;
+  onClick: () => void;
+  interactive: boolean;
+}) => {
+  const [hovered, setHovered] = useState(false);
+  const groupRef = useRef<THREE.Group>(null!);
+
+  // Gentle hover bob
+  useFrame(({ clock }) => {
+    if (!groupRef.current) return;
+    if (hovered && interactive) {
+      groupRef.current.position.y = object.floorPosition[1] + Math.sin(clock.elapsedTime * 4) * 0.15 + 0.2;
+    } else {
+      groupRef.current.position.y = object.floorPosition[1];
+    }
+  });
+
+  return (
+    <group
+      ref={groupRef}
+      position={object.floorPosition}
+      rotation={[0, object.floorRotation, 0]}
+      onClick={interactive ? (e: ThreeEvent<MouseEvent>) => { e.stopPropagation(); onClick(); } : undefined}
+      onPointerOver={interactive ? (e: ThreeEvent<PointerEvent>) => { e.stopPropagation(); setHovered(true); document.body.style.cursor = 'grab'; } : undefined}
+      onPointerOut={interactive ? () => { setHovered(false); document.body.style.cursor = 'auto'; } : undefined}
+    >
+      {object.parts.map((part, i) => (
+        <mesh key={i} position={part.position} rotation={part.rotation} castShadow>
+          <ShapeGeometry type={part.type} args={part.args} />
+          <meshPhongMaterial
+            color={hovered ? '#ffffff' : part.color}
+            emissive={hovered ? '#ff00ff' : part.color}
+            emissiveIntensity={hovered ? 0.5 : 0.1}
+            shininess={80}
+            flatShading
+          />
+        </mesh>
+      ))}
+      {/* Name label — positioned dynamically above tallest part */}
+      {hovered && interactive && (
+        <>
+          <Html position={[0, getLabelY(object.parts), 0]} center style={{ pointerEvents: 'none' }}>
+            <div style={{
+              color: '#ffffff',
+              fontSize: '14px',
+              fontFamily: "'Courier New', Courier, monospace",
+              textTransform: 'uppercase',
+              textShadow: '0 0 6px #ff00ff, 0 0 12px #ff00ff, 1px 1px 0 #000',
+              whiteSpace: 'nowrap',
+              userSelect: 'none',
+            }}>
+              {object.name}
+            </div>
+          </Html>
+          <pointLight color="#ff00ff" intensity={3} distance={5} />
+        </>
+      )}
+    </group>
+  );
+};
+
+// ═══════ GHOST PREVIEW (follows mouse when holding) ═══════
+const GhostPreview = ({ heldObject, dropHeight }: { heldObject: FloorObject; dropHeight: number }) => {
+  const groupRef = useRef<THREE.Group>(null!);
+  const { camera } = useThree();
+  const plane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 1, 0), -dropHeight), [dropHeight]);
+  const raycaster = useMemo(() => new THREE.Raycaster(), []);
+  const intersection = useMemo(() => new THREE.Vector3(), []);
+  const mouseNDC = useRef(new THREE.Vector2(0, 0));
+
+  // Track mouse/touch position
+  React.useEffect(() => {
+    const updateNDC = (clientX: number, clientY: number) => {
+      mouseNDC.current.x = (clientX / window.innerWidth) * 2 - 1;
+      mouseNDC.current.y = -(clientY / window.innerHeight) * 2 + 1;
+    };
+    const onMouseMove = (e: MouseEvent) => updateNDC(e.clientX, e.clientY);
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length > 0) {
+        updateNDC(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('touchmove', onTouchMove);
+    };
+  }, []);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    raycaster.setFromCamera(mouseNDC.current, camera);
+    const hit = raycaster.ray.intersectPlane(plane, intersection);
+    if (hit) {
+      // Clamp to reasonable area around center
+      const x = Math.max(-15, Math.min(15, intersection.x));
+      const z = Math.max(-15, Math.min(15, intersection.z));
+      groupRef.current.position.set(x, dropHeight, z);
+    }
+  });
+
+  return (
+    <group ref={groupRef}>
+      {heldObject.parts.map((part, i) => (
+        <mesh key={i} position={part.position} rotation={part.rotation}>
+          <ShapeGeometry type={part.type} args={part.args} />
+          <meshPhongMaterial
+            color={part.color}
+            emissive={part.color}
+            emissiveIntensity={0.3}
+            transparent
+            opacity={0.55}
+            flatShading
+          />
+        </mesh>
+      ))}
+      {/* Drop shadow on the ground */}
+      <DropShadow dropHeight={dropHeight} />
+      {/* Glow */}
+      <pointLight color="#ff00ff" intensity={2} distance={8} />
+    </group>
+  );
+};
+
+// ═══════ DROP SHADOW ═══════
+const DropShadow = ({ dropHeight }: { dropHeight: number }) => {
+  return (
+    <mesh position={[0, -dropHeight + 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <circleGeometry args={[2, 32]} />
+      <meshBasicMaterial color="#ff00ff" transparent opacity={0.25} />
+    </mesh>
+  );
+};
+
+// ═══════ DROP PLANE (invisible, captures clicks to place objects) ═══════
+const DropPlane = ({ dropHeight, onDrop }: { dropHeight: number; onDrop: (pos: [number, number, number]) => void }) => {
+  const { camera } = useThree();
+  const plane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 1, 0), -dropHeight), [dropHeight]);
+  const raycaster = useMemo(() => new THREE.Raycaster(), []);
+  const intersection = useMemo(() => new THREE.Vector3(), []);
+
+  React.useEffect(() => {
+    const doDrop = (clientX: number, clientY: number) => {
+      const ndc = new THREE.Vector2(
+        (clientX / window.innerWidth) * 2 - 1,
+        -(clientY / window.innerHeight) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const hit = raycaster.ray.intersectPlane(plane, intersection);
+      if (hit) {
+        const x = Math.max(-15, Math.min(15, intersection.x));
+        const z = Math.max(-15, Math.min(15, intersection.z));
+        onDrop([x, dropHeight, z]);
+      }
+    };
+
+    const onClick = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      doDrop(e.clientX, e.clientY);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.changedTouches.length > 0) {
+        const touch = e.changedTouches[0];
+        doDrop(touch.clientX, touch.clientY);
+      }
+    };
+
+    // Use a slight delay so the same click/tap that picked up doesn't immediately drop
+    const timer = setTimeout(() => {
+      window.addEventListener('click', onClick);
+      window.addEventListener('touchend', onTouchEnd);
+    }, 250);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('click', onClick);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [camera, plane, raycaster, intersection, onDrop, dropHeight]);
+
+  return null;
+};
+
+// ═══════ FLOATING PLANETS ═══════
+const Planet = ({ position, radius, color, ringColor, speed }: {
+  position: [number, number, number];
+  radius: number;
+  color: string;
+  ringColor?: string;
+  speed: number;
+}) => {
+  const ref = useRef<THREE.Group>(null!);
+
+  useFrame(({ clock }) => {
+    if (!ref.current) return;
+    ref.current.rotation.y = clock.elapsedTime * speed;
+    ref.current.position.y = position[1] + Math.sin(clock.elapsedTime * speed * 0.5) * 2;
+  });
+
+  return (
+    <group ref={ref} position={position}>
+      <mesh>
+        <sphereGeometry args={[radius, 12, 12]} />
+        <meshPhongMaterial color={color} emissive={color} emissiveIntensity={0.3} flatShading />
+      </mesh>
+      {ringColor && (
+        <mesh rotation={[Math.PI * 0.35, 0, 0.3]}>
+          <torusGeometry args={[radius * 1.6, radius * 0.15, 8, 32]} />
+          <meshBasicMaterial color={ringColor} transparent opacity={0.7} />
+        </mesh>
+      )}
+      <mesh>
+        <sphereGeometry args={[radius * 1.15, 12, 12]} />
+        <meshBasicMaterial color={color} transparent opacity={0.08} />
+      </mesh>
+      <pointLight color={color} intensity={1} distance={radius * 8} />
+    </group>
+  );
+};
+
+// ═══════ SHOOTING STARS ═══════
+const ShootingStars = () => {
+  const count = 6;
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const stars = useMemo(() => {
+    return Array.from({ length: count }, () => ({
+      x: (Math.random() - 0.5) * 300,
+      y: 40 + Math.random() * 80,
+      z: (Math.random() - 0.5) * 300,
+      vx: -(2 + Math.random() * 4),
+      vy: -(0.5 + Math.random() * 1.5),
+      vz: -(1 + Math.random() * 2),
+      life: Math.random() * 200,
+      speed: 0.5 + Math.random() * 1.5,
+      brightness: 0.5 + Math.random() * 0.5,
+    }));
+  }, []);
+
+  useFrame(({ clock }) => {
+    if (!meshRef.current) return;
+    const t = clock.elapsedTime;
+
+    stars.forEach((star, i) => {
+      const progress = ((t * star.speed + star.life) % 120);
+      const x = star.x + star.vx * progress;
+      const y = star.y + star.vy * progress;
+      const z = star.z + star.vz * progress;
+      const fade = progress < 10 ? progress / 10 : progress > 100 ? (120 - progress) / 20 : 1;
+
+      dummy.position.set(x, y, z);
+      const s = 0.3 * fade * star.brightness;
+      dummy.scale.set(s * 3, s, s);
+      dummy.lookAt(x + star.vx, y + star.vy, z + star.vz);
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined as any, undefined as any, count]}>
+      <boxGeometry args={[1, 0.15, 0.15]} />
+      <meshBasicMaterial color="#ffffff" transparent opacity={0.9} />
+    </instancedMesh>
+  );
+};
+
+// ═══════ FLOATING SPACE DEBRIS ═══════
+const SpaceDebris = () => {
+  const count = 20;
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const debris = useMemo(() => {
+    return Array.from({ length: count }, () => ({
+      x: (Math.random() - 0.5) * 200,
+      y: 15 + Math.random() * 60,
+      z: (Math.random() - 0.5) * 200,
+      rotSpeed: (Math.random() - 0.5) * 2,
+      orbitSpeed: 0.1 + Math.random() * 0.3,
+      orbitRadius: 0.5 + Math.random() * 2,
+      phase: Math.random() * Math.PI * 2,
+      scale: 0.2 + Math.random() * 0.6,
+    }));
+  }, []);
+
+  useFrame(({ clock }) => {
+    if (!meshRef.current) return;
+    const t = clock.elapsedTime;
+
+    debris.forEach((d, i) => {
+      dummy.position.set(
+        d.x + Math.sin(t * d.orbitSpeed + d.phase) * d.orbitRadius,
+        d.y + Math.cos(t * d.orbitSpeed * 0.7 + d.phase) * d.orbitRadius * 0.5,
+        d.z + Math.cos(t * d.orbitSpeed + d.phase) * d.orbitRadius
+      );
+      dummy.rotation.set(t * d.rotSpeed, t * d.rotSpeed * 1.3, 0);
+      dummy.scale.setScalar(d.scale);
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined as any, undefined as any, count]}>
+      <octahedronGeometry args={[1, 0]} />
+      <meshPhongMaterial color="#9966cc" emissive="#6633aa" emissiveIntensity={0.3} flatShading />
+    </instancedMesh>
+  );
+};
+
+// ═══════ TOWERSPHERE ═══════
+const TOWERSPHERE_HEIGHT = 30;
+
+const Towersphere = ({ height }: { height: number }) => {
+  const ref = useRef<THREE.Group>(null!);
+  const ringRef = useRef<THREE.Mesh>(null!);
+
+  useFrame(({ clock }) => {
+    if (ringRef.current) {
+      (ringRef.current.material as THREE.MeshBasicMaterial).opacity =
+        0.08 + Math.sin(clock.elapsedTime * 0.8) * 0.03;
+    }
+    if (ref.current) {
+      ref.current.rotation.y = clock.elapsedTime * 0.05;
+    }
+  });
+
+  const pierced = height > TOWERSPHERE_HEIGHT;
+
+  return (
+    <group position={[0, TOWERSPHERE_HEIGHT, 0]} ref={ref}>
+      <mesh rotation={[Math.PI / 2, 0, 0]} ref={ringRef}>
+        <cylinderGeometry args={[120, 120, 0.5, 64, 1, true]} />
+        <meshBasicMaterial
+          color={pierced ? '#00ff88' : '#00aaff'}
+          transparent
+          opacity={0.08}
+          side={2}
+        />
+      </mesh>
+
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[80, 0.3, 8, 64]} />
+        <meshBasicMaterial
+          color={pierced ? '#00ff88' : '#0088ff'}
+          transparent
+          opacity={0.25}
+        />
+      </mesh>
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[50, 0.2, 8, 64]} />
+        <meshBasicMaterial color="#00ccff" transparent opacity={0.15} />
+      </mesh>
+
+      <Html position={[0, 2, 0]} center style={{ pointerEvents: 'none' }}>
+        <div style={{
+          color: pierced ? '#00ff88' : '#00aaff',
+          fontSize: '22px',
+          fontWeight: 'bold',
+          fontFamily: "'Courier New', Courier, monospace",
+          textTransform: 'uppercase',
+          textShadow: `0 0 8px ${pierced ? '#00ff88' : '#00aaff'}, 0 0 16px ${pierced ? '#00ff88' : '#00aaff'}`,
+          whiteSpace: 'nowrap',
+          userSelect: 'none',
+        }}>
+          {pierced ? '\u2605 TOWERSPHERE PIERCED \u2605' : '~ TOWERSPHERE ~'}
+        </div>
+      </Html>
+
+      <pointLight
+        color={pierced ? '#00ff88' : '#0066ff'}
+        intensity={pierced ? 3 : 1}
+        distance={40}
+      />
+    </group>
+  );
+};
+
+// ═══════ DROP SMOKE (puff at impact point when object lands) ═══════
+const DropSmoke = ({ position }: { position: [number, number, number] }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const startTime = useRef(Date.now());
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const count = 8;
+
+  // Particles radiate outward from the impact point at object's Y
+  const particles = useMemo(() =>
+    Array.from({ length: count }, () => {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.8 + Math.random() * 1.5;
+      return {
+        dx: Math.cos(angle) * speed,
+        dy: Math.random() * 0.8 + 0.2,   // slight upward drift
+        dz: Math.sin(angle) * speed,
+        scale: 0.15 + Math.random() * 0.3,
+      };
+    })
+  , []);
+
+  useFrame(() => {
+    if (!meshRef.current) return;
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    if (elapsed > 1.0) {
+      particles.forEach((_, i) => {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        meshRef.current.setMatrixAt(i, dummy.matrix);
+      });
+      meshRef.current.instanceMatrix.needsUpdate = true;
+      return;
+    }
+
+    const fade = Math.max(0, 1 - elapsed / 1.0);
+    particles.forEach((p, i) => {
+      dummy.position.set(
+        position[0] + p.dx * elapsed,
+        position[1] + p.dy * elapsed,
+        position[2] + p.dz * elapsed
+      );
+      const s = p.scale * fade * (1 + elapsed * 0.5);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined as any, undefined as any, count]}>
+      <sphereGeometry args={[1, 6, 6]} />
+      <meshBasicMaterial color="#aa88cc" transparent opacity={0.3} />
+    </instancedMesh>
+  );
+};
+
+// ═══════ STACKING GUIDE (center marker) ═══════
+const StackingGuide = () => {
+  const ref = useRef<THREE.Group>(null!);
+
+  useFrame(({ clock }) => {
+    if (ref.current) {
+      ref.current.rotation.y = clock.elapsedTime * 0.3;
+    }
+  });
+
+  return (
+    <group ref={ref} position={[0, 0.02, 0]}>
+      {/* Center marker ring */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[3, 3.3, 32]} />
+        <meshBasicMaterial color="#ff00ff" transparent opacity={0.3} side={2} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[5, 5.2, 32]} />
+        <meshBasicMaterial color="#00ffff" transparent opacity={0.15} side={2} />
+      </mesh>
+      {/* Small glowing center dot */}
+      <mesh position={[0, 0.1, 0]}>
+        <sphereGeometry args={[0.15, 8, 8]} />
+        <meshBasicMaterial color="#ff00ff" />
+      </mesh>
+      <pointLight color="#ff00ff" intensity={0.5} distance={5} position={[0, 0.5, 0]} />
+    </group>
+  );
+};
+
+// ═══════ PHYSICS MONITOR ═══════
+const PhysicsMonitor: React.FC<{ onUpdate: (h: number, f: boolean, s: boolean) => void }> = ({ onUpdate }) => {
+  const lastUpdate = useRef(0);
+
+  useFrame(({ clock }) => {
+    if (clock.elapsedTime - lastUpdate.current < 0.1) return;
+    lastUpdate.current = clock.elapsedTime;
+    onUpdate(getMaxHeight(), hasAnyFallen(), isSettled());
+  });
+
+  return null;
+};
+
+// ═══════ MAIN SCENE ═══════
+const GameScene: React.FC<GameSceneProps> = ({
+  floorObjects,
+  stackedObjects,
+  heldObject,
+  onPickUp,
+  onPickUpStacked,
+  onDrop,
+  crumbleEffect,
+  onPhysicsUpdate,
+  currentHeight,
+  dropEffect,
+}) => {
+  const handleUpdate = useCallback((h: number, f: boolean, s: boolean) => {
+    onPhysicsUpdate(h, f, s);
+  }, [onPhysicsUpdate]);
+
+  const dropHeight = Math.max(5, currentHeight + 4);
+
+  return (
+    <SceneErrorBoundary>
+    <Canvas
+      shadows
+      gl={{ preserveDrawingBuffer: true }}
+      camera={{ position: [18, 15, 18], fov: 55 }}
+      style={{ width: '100vw', height: '100vh', background: '#050010' }}
+    >
+      <color attach="background" args={['#050010']} />
+      <fog attach="fog" args={['#050010', 60, 250]} />
+
+      {/* Lighting */}
+      <ambientLight intensity={0.8} color="#6633aa" />
+      <directionalLight position={[15, 30, 15]} intensity={2} castShadow color="#ffffff" />
+      <pointLight position={[-15, 20, -15]} intensity={1.5} color="#ff69b4" />
+      <pointLight position={[15, 20, -15]} intensity={1} color="#00ffff" />
+      <pointLight position={[0, 5, 15]} intensity={0.8} color="#9b59b6" />
+
+      {/* Physics world (main-thread cannon-es, no Workers) */}
+      <Physics gravity={[0, -9.81, 0]}>
+        <Ground />
+        {stackedObjects.map((obj) => (
+          <PhysicsObject
+            key={obj.id}
+            id={obj.id}
+            name={obj.name}
+            parts={obj.parts}
+            position={obj.position}
+            mass={obj.mass}
+            onPickUp={!heldObject ? onPickUpStacked : undefined}
+          />
+        ))}
+      </Physics>
+
+      <PhysicsMonitor onUpdate={handleUpdate} />
+
+      {/* Center stacking guide */}
+      <StackingGuide />
+
+      {/* Floor objects (clickable, non-physics) */}
+      {floorObjects.map((obj) => (
+        <FloorObjectMesh
+          key={obj.id}
+          object={obj}
+          onClick={() => onPickUp(obj.id)}
+          interactive={!heldObject}
+        />
+      ))}
+
+      {/* Ghost preview + drop logic when holding an object */}
+      {heldObject && (
+        <>
+          <GhostPreview heldObject={heldObject} dropHeight={dropHeight} />
+          <DropPlane dropHeight={dropHeight} onDrop={onDrop} />
+        </>
+      )}
+
+      {/* ═══ COSMIC BACKGROUND ═══ */}
+      <Stars radius={200} depth={60} count={6000} factor={5} saturation={1} fade speed={1.5} />
+
+      {/* Planets */}
+      <Planet position={[-80, 50, -100]} radius={8} color="#ff69b4" ringColor="#ffaacc" speed={0.08} />
+      <Planet position={[100, 70, -80]} radius={12} color="#9b59b6" ringColor="#cc88ff" speed={0.05} />
+      <Planet position={[-60, 90, 80]} radius={6} color="#00ccff" speed={0.12} />
+      <Planet position={[70, 35, 90]} radius={5} color="#ff4444" ringColor="#ff8866" speed={0.1} />
+
+      {/* Shooting stars */}
+      <ShootingStars />
+
+      {/* Small floating asteroids / debris */}
+      <SpaceDebris />
+
+      {/* TOWERSPHERE */}
+      <Towersphere height={currentHeight} />
+
+      {/* Drop smoke puff */}
+      {dropEffect && <DropSmoke key={dropEffect.key} position={dropEffect.position} />}
+
+      {/* Crumble effects */}
+      <CrumbleEffects active={crumbleEffect} height={currentHeight} />
+
+      <OrbitControls
+        makeDefault
+        enabled={!heldObject}
+        minPolarAngle={0.2}
+        maxPolarAngle={Math.PI / 1.8}
+        minDistance={8}
+        maxDistance={80}
+      />
+    </Canvas>
+    </SceneErrorBoundary>
+  );
+};
+
+export default GameScene;

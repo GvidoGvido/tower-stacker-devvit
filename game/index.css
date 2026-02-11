@@ -1,9 +1,11 @@
+@import "tailwindcss";
+
 body {
     margin: 0;
     padding: 0;
     overflow: hidden;
     background-color: #050010;
-    font-family: 'Outfit', sans-serif;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
 /* PS2 scanline overlay */
@@ -33,7 +35,7 @@ body {
 }
 
 .retro-text {
-    font-family: 'Press Start 2P', cursive;
+    font-family: 'Courier New', Courier, monospace;
     text-transform: uppercase;
 }
 
@@ -89,6 +91,20 @@ canvas {
 
 .shake {
     animation: shake 0.5s ease-in-out;
+}
+
+@keyframes drop-shake {
+    0%, 100% { transform: translate(0, 0); }
+    15% { transform: translate(-2px, 1px); }
+    30% { transform: translate(2px, -1px); }
+    45% { transform: translate(-1px, 2px); }
+    60% { transform: translate(1px, -2px); }
+    75% { transform: translate(-2px, -1px); }
+    90% { transform: translate(2px, 1px); }
+}
+
+.drop-shake {
+    animation: drop-shake 0.3s ease-out;
 }
 
 @keyframes twinkle {

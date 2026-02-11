@@ -4,11 +4,13 @@
 interface PhysicsState {
   bodyPositions: Record<string, number>;   // id -> y position
   bodyVelocities: Record<string, number>;  // id -> absolute y velocity
+  bodyPositions3D: Record<string, [number, number, number]>; // id -> full xyz
 }
 
 export const physicsState: PhysicsState = {
   bodyPositions: {},
   bodyVelocities: {},
+  bodyPositions3D: {},
 };
 
 export function getMaxHeight(): number {
@@ -30,4 +32,5 @@ export function isSettled(): boolean {
 export function clearStore(): void {
   physicsState.bodyPositions = {};
   physicsState.bodyVelocities = {};
+  physicsState.bodyPositions3D = {};
 }

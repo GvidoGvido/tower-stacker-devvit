@@ -1,0 +1,15 @@
+name: tower-stackerr
+version: 0.0.11
+description: >
+  Tower Stacker is a daily 3D physics stacking game. Every day, all players
+  get the same set of objects to build the tallest tower possible in 5 minutes.
+  Features per-post and global leaderboards, daily streaks, creativity scoring,
+  and screen-shake impact effects. Compete with your community — share your
+  score in the comments!
+blocks:
+  entry: src/main.tsx
+permissions:
+  redis: true
+  reddit: true
+  http:
+    enable: false

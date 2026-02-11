@@ -1,7 +1,7 @@
 import React, { useRef, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { Float, Text } from '@react-three/drei';
+import { Float, Html } from '@react-three/drei';
 
 interface ParticleSystemProps {
   count: number;
@@ -102,30 +102,36 @@ export const CrumbleEffects: React.FC<{ active: boolean; height?: number }> = ({
       <ParticleSystem count={35} color="#8866aa" type="smoke" spread={20} />
       <ParticleSystem count={20} color="#ff88cc" type="smoke" spread={15} />
 
-      {/* Big dramatic floating text - no custom font */}
+      {/* Big dramatic floating text */}
       <Float speed={8} rotationIntensity={3} floatIntensity={4}>
-        <Text
-          position={[0, 5, 0]}
-          fontSize={2.5}
-          color="#ff00ff"
-          outlineColor="#000000"
-          outlineWidth={0.1}
-          fontWeight="bold"
-        >
-          CRASH!
-        </Text>
+        <Html position={[0, 5, 0]} center style={{ pointerEvents: 'none' }}>
+          <div style={{
+            color: '#ff00ff',
+            fontSize: '48px',
+            fontWeight: 'bold',
+            fontFamily: "'Courier New', Courier, monospace",
+            textShadow: '0 0 10px #ff00ff, 0 0 20px #ff00ff, 2px 2px 0 #000',
+            whiteSpace: 'nowrap',
+            userSelect: 'none',
+          }}>
+            CRASH!
+          </div>
+        </Html>
       </Float>
       <Float speed={6} rotationIntensity={2} floatIntensity={3}>
-        <Text
-          position={[0, 2.5, 0]}
-          fontSize={1.2}
-          color="#00ffff"
-          outlineColor="#000000"
-          outlineWidth={0.05}
-          fontWeight="bold"
-        >
-          OH NO!
-        </Text>
+        <Html position={[0, 2.5, 0]} center style={{ pointerEvents: 'none' }}>
+          <div style={{
+            color: '#00ffff',
+            fontSize: '24px',
+            fontWeight: 'bold',
+            fontFamily: "'Courier New', Courier, monospace",
+            textShadow: '0 0 8px #00ffff, 0 0 16px #00ffff, 1px 1px 0 #000',
+            whiteSpace: 'nowrap',
+            userSelect: 'none',
+          }}>
+            OH NO!
+          </div>
+        </Html>
       </Float>
 
       {/* Glow light for dramatic effect */}
