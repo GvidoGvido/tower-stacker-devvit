@@ -70,15 +70,43 @@ function mapShapeToPhysics(part: ShapeData) {
 
 const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position, mass = 1, onPickUp }) => {
   const [hovered, setHovered] = useState(false);
-  const labelY = useMemo(() => getLabelY(parts), [parts]);
 
   if (!parts || parts.length === 0) return null;
 
-  const shapes = parts.map(mapShapeToPhysics);
+  // Compute centroid of all parts to center the compound body at its geometric center.
+  // Without this, tall objects (pillars, towers) have their center of mass far below
+  // the actual shape, causing them to self-right when knocked sideways.
+  const centroid = useMemo(() => {
+    const cx = parts.reduce((s, p) => s + p.position[0], 0) / parts.length;
+    const cy = parts.reduce((s, p) => s + p.position[1], 0) / parts.length;
+    const cz = parts.reduce((s, p) => s + p.position[2], 0) / parts.length;
+    return [cx, cy, cz] as [number, number, number];
+  }, [parts]);
 
+  // Shift visual part positions by centroid so they stay relative to group origin
+  const centeredParts = useMemo(() =>
+    parts.map(p => ({
+      ...p,
+      position: [
+        p.position[0] - centroid[0],
+        p.position[1] - centroid[1],
+        p.position[2] - centroid[2],
+      ] as [number, number, number],
+    }))
+  , [parts, centroid]);
+
+  const labelY = useMemo(() => getLabelY(centeredParts), [centeredParts]);
+
+  const shapes = centeredParts.map(mapShapeToPhysics);
+
+  // Body position is shifted by centroid so center of mass = geometric center
   const [ref, api] = useCompoundBody(() => ({
     mass,
-    position,
+    position: [
+      position[0] + centroid[0],
+      position[1] + centroid[1],
+      position[2] + centroid[2],
+    ] as [number, number, number],
     shapes,
     linearDamping: 0.3,
     angularDamping: 0.5,
@@ -110,7 +138,7 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
       onPointerOver={onPickUp ? (e: ThreeEvent<PointerEvent>) => { e.stopPropagation(); setHovered(true); document.body.style.cursor = 'grab'; } : undefined}
       onPointerOut={onPickUp ? () => { setHovered(false); document.body.style.cursor = 'auto'; } : undefined}
     >
-      {parts.map((part, i) => (
+      {centeredParts.map((part, i) => (
         <mesh key={i} position={part.position} rotation={part.rotation} castShadow receiveShadow>
           {part.type === 'box' && <boxGeometry args={part.args as any} />}
           {part.type === 'sphere' && <sphereGeometry args={part.args as any} />}
