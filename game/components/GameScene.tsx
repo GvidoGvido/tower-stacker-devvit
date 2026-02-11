@@ -127,6 +127,64 @@ const NeonGrid = () => {
   );
 };
 
+// ═══════ SPAWN SPARKLES (particles that burst on object appear) ═══════
+const SpawnSparkles = ({ position }: { position: [number, number, number] }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const startTime = useRef(Date.now());
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const count = 12;
+
+  const particles = useMemo(() =>
+    Array.from({ length: count }, () => {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.0 + Math.random() * 2.0;
+      return {
+        dx: Math.cos(angle) * speed,
+        dy: 1.5 + Math.random() * 2.5,
+        dz: Math.sin(angle) * speed,
+        scale: 0.06 + Math.random() * 0.12,
+        color: Math.random() > 0.5 ? 0xffff00 : Math.random() > 0.5 ? 0xff69b4 : 0x00ffff,
+      };
+    })
+  , []);
+
+  useFrame(() => {
+    if (!meshRef.current) return;
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    if (elapsed > 1.2) {
+      particles.forEach((_, i) => {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        meshRef.current.setMatrixAt(i, dummy.matrix);
+      });
+      meshRef.current.instanceMatrix.needsUpdate = true;
+      return;
+    }
+
+    const fade = Math.max(0, 1 - elapsed / 1.2);
+    particles.forEach((p, i) => {
+      const gravity = -3 * elapsed * elapsed;
+      dummy.position.set(
+        position[0] + p.dx * elapsed * 0.5,
+        position[1] + p.dy * elapsed + gravity * 0.3,
+        position[2] + p.dz * elapsed * 0.5
+      );
+      const s = p.scale * fade * (1 + elapsed);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined as any, undefined as any, count]}>
+      <dodecahedronGeometry args={[1, 0]} />
+      <meshBasicMaterial color="#ffdd44" transparent opacity={0.8} />
+    </instancedMesh>
+  );
+};
+
 // ═══════ FLOOR OBJECT (clickable, non-physics) ═══════
 const FloorObjectMesh = ({ object, onClick, interactive }: {
   object: FloorObject;
@@ -135,58 +193,92 @@ const FloorObjectMesh = ({ object, onClick, interactive }: {
 }) => {
   const [hovered, setHovered] = useState(false);
   const groupRef = useRef<THREE.Group>(null!);
+  const spawnTime = useRef(Date.now());
+  const [showSparkles] = useState(true);
+  const materialsRef = useRef<THREE.MeshPhongMaterial[]>([]);
 
-  // Gentle hover bob
+  // Spawn-in animation: scale up + fade in over 0.6s
   useFrame(({ clock }) => {
     if (!groupRef.current) return;
-    if (hovered && interactive) {
-      groupRef.current.position.y = object.floorPosition[1] + Math.sin(clock.elapsedTime * 4) * 0.15 + 0.2;
+    const age = (Date.now() - spawnTime.current) / 1000;
+    const spawnProgress = Math.min(1, age / 0.6);
+    // Ease-out cubic
+    const eased = 1 - Math.pow(1 - spawnProgress, 3);
+
+    // Scale animation
+    const baseScale = eased;
+    groupRef.current.scale.setScalar(baseScale);
+
+    // Opacity fade-in
+    materialsRef.current.forEach(mat => {
+      if (spawnProgress < 1) {
+        mat.transparent = true;
+        mat.opacity = eased;
+      } else {
+        mat.transparent = false;
+        mat.opacity = 1;
+      }
+    });
+
+    // Hover bob (only after spawn completes)
+    if (spawnProgress >= 1) {
+      if (hovered && interactive) {
+        groupRef.current.position.y = object.floorPosition[1] + Math.sin(clock.elapsedTime * 4) * 0.15 + 0.2;
+      } else {
+        groupRef.current.position.y = object.floorPosition[1];
+      }
     } else {
-      groupRef.current.position.y = object.floorPosition[1];
+      // During spawn: slight float-up
+      groupRef.current.position.y = object.floorPosition[1] + (1 - eased) * 0.5;
     }
   });
 
   return (
-    <group
-      ref={groupRef}
-      position={object.floorPosition}
-      rotation={[0, object.floorRotation, 0]}
-      onClick={interactive ? (e: ThreeEvent<MouseEvent>) => { e.stopPropagation(); onClick(); } : undefined}
-      onPointerOver={interactive ? (e: ThreeEvent<PointerEvent>) => { e.stopPropagation(); setHovered(true); document.body.style.cursor = 'grab'; } : undefined}
-      onPointerOut={interactive ? () => { setHovered(false); document.body.style.cursor = 'auto'; } : undefined}
-    >
-      {object.parts.map((part, i) => (
-        <mesh key={i} position={part.position} rotation={part.rotation} castShadow>
-          <ShapeGeometry type={part.type} args={part.args} />
-          <meshPhongMaterial
-            color={hovered ? '#ffffff' : part.color}
-            emissive={hovered ? '#ff00ff' : part.color}
-            emissiveIntensity={hovered ? 0.5 : 0.1}
-            shininess={80}
-            flatShading
-          />
-        </mesh>
-      ))}
-      {/* Name label — positioned dynamically above tallest part */}
-      {hovered && interactive && (
-        <>
-          <Html position={[0, getLabelY(object.parts), 0]} center style={{ pointerEvents: 'none' }}>
-            <div style={{
-              color: '#ffffff',
-              fontSize: '14px',
-              fontFamily: "'Courier New', Courier, monospace",
-              textTransform: 'uppercase',
-              textShadow: '0 0 6px #ff00ff, 0 0 12px #ff00ff, 1px 1px 0 #000',
-              whiteSpace: 'nowrap',
-              userSelect: 'none',
-            }}>
-              {object.name}
-            </div>
-          </Html>
-          <pointLight color="#ff00ff" intensity={3} distance={5} />
-        </>
-      )}
-    </group>
+    <>
+      {/* Spawn sparkle burst */}
+      {showSparkles && <SpawnSparkles key={`sparkle-${object.id}`} position={object.floorPosition} />}
+      <group
+        ref={groupRef}
+        position={object.floorPosition}
+        rotation={[0, object.floorRotation, 0]}
+        onClick={interactive ? (e: ThreeEvent<MouseEvent>) => { e.stopPropagation(); onClick(); } : undefined}
+        onPointerOver={interactive ? (e: ThreeEvent<PointerEvent>) => { e.stopPropagation(); setHovered(true); document.body.style.cursor = 'grab'; } : undefined}
+        onPointerOut={interactive ? () => { setHovered(false); document.body.style.cursor = 'auto'; } : undefined}
+      >
+        {object.parts.map((part, i) => (
+          <mesh key={i} position={part.position} rotation={part.rotation} castShadow>
+            <ShapeGeometry type={part.type} args={part.args} />
+            <meshPhongMaterial
+              ref={(mat: THREE.MeshPhongMaterial | null) => { if (mat) materialsRef.current[i] = mat; }}
+              color={hovered ? '#ffffff' : part.color}
+              emissive={hovered ? '#ff00ff' : part.color}
+              emissiveIntensity={hovered ? 0.5 : 0.1}
+              shininess={80}
+              flatShading
+            />
+          </mesh>
+        ))}
+        {/* Name label — positioned dynamically above tallest part */}
+        {hovered && interactive && (
+          <>
+            <Html position={[0, getLabelY(object.parts), 0]} center style={{ pointerEvents: 'none' }}>
+              <div style={{
+                color: '#ffffff',
+                fontSize: '14px',
+                fontFamily: "'Courier New', Courier, monospace",
+                textTransform: 'uppercase',
+                textShadow: '0 0 6px #ff00ff, 0 0 12px #ff00ff, 1px 1px 0 #000',
+                whiteSpace: 'nowrap',
+                userSelect: 'none',
+              }}>
+                {object.name}
+              </div>
+            </Html>
+            <pointLight color="#ff00ff" intensity={3} distance={5} />
+          </>
+        )}
+      </group>
+    </>
   );
 };
 
