@@ -3,11 +3,11 @@ import GameScene from './components/GameScene';
 import type { FlyingItem } from './components/GameScene';
 import { audioService } from './services/audioService';
 import { clearStore, physicsState, applyExplosion, freezeAllBodies, unfreezeAllBodies } from './services/physicsStore';
-import { generateFloorObjects, generateSingleFloorObject, generateHolderObject, generateSuperChest, dailyLabel } from './services/objectGenerator';
+import { generateFloorObjects, generateSingleFloorObject, generateHolderObject, generateSuperChest, generateCatChest, dailyLabel } from './services/objectGenerator';
 import { FloorObject, StackerObject, GameState, ActiveEffect, GoldEffect, RedEffect } from './types';
 
 const GRACE_PERIOD_MS = 4000;
-const CRUMBLE_THRESHOLD = 2.5;
+const CRUMBLE_THRESHOLD = 3.5;
 const STABILITY_TARGET = 10;
 const GAME_DURATION = 300; // 5 minutes
 const INITIAL_FLOOR_COUNT = 20;
@@ -41,6 +41,7 @@ const App: React.FC = () => {
   const [currentHeight, setCurrentHeight] = useState(0);
   const [timeRemaining, setTimeRemaining] = useState(GAME_DURATION);
   const [musicOn, setMusicOn] = useState(false);
+  const musicUserMutedRef = useRef(false); // true if user explicitly toggled music OFF
   const [tipMessage, setTipMessage] = useState('Tap any object on the floor to pick it up!');
   const [communityData, setCommunityData] = useState<CommunityData | null>(null);
   const [leaderboardTab, setLeaderboardTab] = useState<'daily' | 'post' | 'global'>('daily');
@@ -49,8 +50,9 @@ const App: React.FC = () => {
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
   const [activeEffect, setActiveEffect] = useState<ActiveEffect | null>(null);
   const [flyingItems, setFlyingItems] = useState<FlyingItem[]>([]);
-  const [chestOpenEffect, setChestOpenEffect] = useState<{ position: [number, number, number]; type: 'gold' | 'red' | 'super'; key: number } | null>(null);
+  const [chestOpenEffect, setChestOpenEffect] = useState<{ position: [number, number, number]; type: 'gold' | 'red' | 'super' | 'cat'; key: number } | null>(null);
   const [wateringCanActive, setWateringCanActive] = useState(false);
+  const [catAttackActive, setCatAttackActive] = useState(false);
   const [gameState, setGameState] = useState<GameState>({
     height: 0,
     stabilityTime: 0,
@@ -92,6 +94,8 @@ const App: React.FC = () => {
   const nextHolderAtRef = useRef(60); // first holder spawns at 4:00 remaining (60s played)
   const superChestsSpawnedRef = useRef(0);
   const nextSuperChestAtRef = useRef(90); // first superchest at ~1:30 played
+  const catChestsSpawnedRef = useRef(0);
+  const nextCatChestAtRef = useRef(45); // first cat chest at ~45s played
 
   const isGameOver = gameState.status === 'gameover';
 
@@ -223,6 +227,17 @@ const App: React.FC = () => {
             return [...fo, generateSuperChest(existingPositions)];
           });
           setTipMessage('\u2B50 A SUPER CHEST appeared! Open it for a massive boost! \u2B50');
+        }
+
+        // Spawn cat chests (max 2 per game)
+        if (catChestsSpawnedRef.current < 2 && elapsed >= nextCatChestAtRef.current) {
+          catChestsSpawnedRef.current++;
+          nextCatChestAtRef.current += 100; // ~every 100 seconds
+          setFloorObjects(fo => {
+            const existingPositions = fo.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+            return [...fo, generateCatChest(existingPositions)];
+          });
+          setTipMessage('\u{1F43E} A mysterious CAT CHEST appeared! Dare to open it?');
         }
 
         return prev - 1;
@@ -414,6 +429,21 @@ const App: React.FC = () => {
     setDropShaking(true);
     setTimeout(() => setDropShaking(false), 400);
 
+    if (chest.chestType === 'cat') {
+      audioService.playCatMeow();
+      setTipMessage('\u{1F63C} CAT ATTACK! A mischievous cat is loose!');
+      setActiveEffect({ type: 'cat_attack', label: '\u{1F431} MEOW!', expiresAt: Date.now() + 4000 });
+      setCatAttackActive(true);
+
+      // Replenish a regular object
+      setFloorObjects(prev => {
+        const existingPositions = prev.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+        const newObj = generateSingleFloorObject(existingPositions);
+        return [...prev, newObj];
+      });
+      return;
+    }
+
     if (chest.chestType === 'super') {
       audioService.playSuperChest();
       setTipMessage('\u2B50 SUPER CHEST: The magic watering can grows your tower! \u2B50');
@@ -603,6 +633,29 @@ const App: React.FC = () => {
     setTipMessage('An unbreakable foundation has grown! Build on top of it!');
   }, []);
 
+  // ── Cat attack complete ──
+  const handleCatAttackComplete = useCallback(() => {
+    setCatAttackActive(false);
+  }, []);
+
+  // ── Plane crashed into the tower ──
+  const handlePlaneCrash = useCallback(() => {
+    if (isGameOver) return;
+    audioService.playCrumble();
+    setTipMessage('\u{2708}\u{FE0F} PLANE CRASH! The plane flew into your tower!');
+    setActiveEffect({ type: 'explosion', label: 'PLANE CRASH!', expiresAt: Date.now() + 3500 });
+    setGameState(prev => ({ ...prev, isCrumbling: true, status: 'crumbling' }));
+    setDropShaking(true);
+    setTimeout(() => setDropShaking(false), 600);
+    setTimeout(() => {
+      applyExplosion([0, currentHeightRef.current / 2, 0], 20);
+    }, 200);
+    // Reset crumbling after a short delay
+    setTimeout(() => {
+      setGameState(prev => prev.isCrumbling ? { ...prev, isCrumbling: false, status: 'playing' } : prev);
+    }, 3500);
+  }, [isGameOver]);
+
   // ── Clear expired active effects ──
   useEffect(() => {
     if (!activeEffect || activeEffect.type === 'freeze') return; // freeze has its own timer
@@ -619,10 +672,10 @@ const App: React.FC = () => {
     if (!obj) return;
 
     // Chests — open instead of picking up
-    if (obj.isChest && (obj.chestType === 'gold' || obj.chestType === 'red' || obj.chestType === 'super')) {
+    if (obj.isChest && (obj.chestType === 'gold' || obj.chestType === 'red' || obj.chestType === 'super' || obj.chestType === 'cat')) {
       setFloorObjects(prev => prev.filter(o => o.id !== objectId));
       openChest(obj);
-      if (!musicOn) { audioService.startMusic(); setMusicOn(true); }
+      if (!musicOn && !musicUserMutedRef.current) { audioService.startMusic(); setMusicOn(true); }
       return;
     }
 
@@ -633,7 +686,7 @@ const App: React.FC = () => {
       ? `Holding: ${obj.name} — Place it, then hover to rotate!`
       : `Holding: ${obj.name} — Move over tower & tap to place, or quick-tap to drop`);
     audioService.playPickup();
-    if (!musicOn) { audioService.startMusic(); setMusicOn(true); }
+    if (!musicOn && !musicUserMutedRef.current) { audioService.startMusic(); setMusicOn(true); }
   }, [isGameOver, musicOn, openChest]);
 
   // ── Pick up a stacked (physics) object ──
@@ -661,7 +714,7 @@ const App: React.FC = () => {
         objectCount: Math.max(0, gs.objectCount - 1),
       }));
 
-      if (!musicOn) {
+      if (!musicOn && !musicUserMutedRef.current) {
         audioService.startMusic();
         setMusicOn(true);
       }
@@ -880,8 +933,11 @@ const App: React.FC = () => {
         onFlyingComplete={handleFlyingComplete}
         activeEffect={activeEffect}
         chestOpenEffect={chestOpenEffect}
-        wateringCanActive={wateringCanActive}
-        onWateringCanComplete={handleWateringCanComplete}
+          wateringCanActive={wateringCanActive}
+          onWateringCanComplete={handleWateringCanComplete}
+          catAttackActive={catAttackActive}
+          onCatAttackComplete={handleCatAttackComplete}
+          onPlaneCrash={handlePlaneCrash}
       />
 
       {/* ══════════ TIMER — Top Center ══════════ */}
@@ -987,7 +1043,7 @@ const App: React.FC = () => {
 
         <div className="flex gap-1 sm:gap-2 mt-1 sm:mt-2 pointer-events-auto">
           <button
-            onClick={() => { const on = audioService.toggleMusic(); setMusicOn(on); }}
+            onClick={() => { const on = audioService.toggleMusic(); setMusicOn(on); musicUserMutedRef.current = !on; }}
             className="ps2-dialog flex-1 px-2 py-1 sm:px-3 sm:py-2 text-white font-bold hover:bg-purple-900/50 transition-all border-b-2 sm:border-b-4 border-purple-900/50 active:border-b-0 active:translate-y-1 retro-text text-[7px] sm:text-[8px] text-center cursor-pointer"
           >
             {musicOn ? '\u266A ON' : '\u266A OFF'}

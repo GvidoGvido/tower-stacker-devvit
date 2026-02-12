@@ -44,14 +44,14 @@ export interface FloorObject {
   floorPosition: [number, number, number];
   floorRotation: number;
   isChest?: boolean;
-  chestType?: 'gold' | 'red' | 'super';
+  chestType?: 'gold' | 'red' | 'super' | 'cat';
   goldEffect?: GoldEffect; // pre-determined for icon hints
   isHolder?: boolean;
 }
 
 export type GoldEffect = 'bonus_points' | 'time_bonus' | 'freeze' | 'auto_stack';
 export type SuperEffect = 'watering_can';
-export type RedEffect = 'explosion' | 'time_penalty';
+export type RedEffect = 'explosion' | 'time_penalty' | 'cat_attack';
 export type ChestEffect = GoldEffect | RedEffect;
 
 export interface ActiveEffect {

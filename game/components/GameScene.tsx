@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import PhysicsObject from './PhysicsObject';
 import { FloorObject, StackerObject, ShapeType, getLabelY, ActiveEffect } from '../types';
 import { CrumbleEffects } from './CrumbleEffects';
-import { getMaxHeight, hasAnyFallen, isSettled } from '../services/physicsStore';
+import { getMaxHeight, hasAnyFallen, isSettled, applyExplosion as applyPhysicsExplosion } from '../services/physicsStore';
 
 // Towersphere height defined inside the Towersphere component
 
@@ -77,9 +77,12 @@ interface GameSceneProps {
   flyingItems?: FlyingItem[];
   onFlyingComplete?: () => void;
   activeEffect?: ActiveEffect | null;
-  chestOpenEffect?: { position: [number, number, number]; type: 'gold' | 'red' | 'super'; key: number } | null;
+  chestOpenEffect?: { position: [number, number, number]; type: 'gold' | 'red' | 'super' | 'cat'; key: number } | null;
   wateringCanActive?: boolean;
   onWateringCanComplete?: () => void;
+  catAttackActive?: boolean;
+  onCatAttackComplete?: () => void;
+  onPlaneCrash?: () => void;
 }
 
 // ═══════ SHAPE GEOMETRY HELPER ═══════
@@ -328,10 +331,10 @@ const GOLD_HINT_ICONS: Record<string, string> = {
   auto_stack: '\u25A6',   // ▦ (grid/blocks)
 };
 
-const ChestGlow = ({ chestType, goldEffect }: { chestType: 'gold' | 'red' | 'super'; goldEffect?: string }) => {
+const ChestGlow = ({ chestType, goldEffect }: { chestType: 'gold' | 'red' | 'super' | 'cat'; goldEffect?: string }) => {
   const lightRef = useRef<THREE.PointLight>(null!);
   const light2Ref = useRef<THREE.PointLight>(null!);
-  const color = chestType === 'super' ? '#fde68a' : chestType === 'gold' ? '#fbbf24' : '#ef4444';
+  const color = chestType === 'super' ? '#fde68a' : chestType === 'cat' ? '#c084fc' : chestType === 'gold' ? '#fbbf24' : '#ef4444';
 
   useFrame(({ clock }) => {
     if (lightRef.current) {
@@ -366,6 +369,14 @@ const ChestGlow = ({ chestType, goldEffect }: { chestType: 'gold' | 'red' | 'sup
               color: '#fde68a',
             }}>
               {'\u2B50\uFE0F'}
+            </div>
+          ) : chestType === 'cat' ? (
+            <div style={{
+              fontSize: '24px',
+              textShadow: '0 0 10px #c084fc, 0 0 20px #c084fc',
+              animation: 'pulse 1.2s ease-in-out infinite',
+            }}>
+              {'\u{1F43E}'}
             </div>
           ) : (
             <>
@@ -1080,6 +1091,408 @@ const StackingGuide = () => {
   );
 };
 
+// ═══════ MOON WITH WAVING GNOME ═══════
+const MoonGnome = () => {
+  const gnomeArmRef = useRef<THREE.Group>(null!);
+  const groupRef = useRef<THREE.Group>(null!);
+
+  useFrame(({ clock }) => {
+    // Gnome arm waves back and forth
+    if (gnomeArmRef.current) {
+      gnomeArmRef.current.rotation.z = Math.sin(clock.elapsedTime * 3) * 0.6 - 0.3;
+    }
+    // Gentle float
+    if (groupRef.current) {
+      groupRef.current.position.y = 22 + Math.sin(clock.elapsedTime * 0.4) * 0.5;
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={[12, 22, -8]}>
+      {/* Moon surface */}
+      <mesh>
+        <sphereGeometry args={[3, 16, 16]} />
+        <meshPhongMaterial color="#e8e0cc" emissive="#e8e0cc" emissiveIntensity={0.15} flatShading />
+      </mesh>
+      {/* Moon craters */}
+      <mesh position={[-0.8, 1.2, 2]}>
+        <sphereGeometry args={[0.5, 8, 8]} />
+        <meshPhongMaterial color="#ccc4aa" flatShading />
+      </mesh>
+      <mesh position={[1.2, 0.5, 2.2]}>
+        <sphereGeometry args={[0.35, 8, 8]} />
+        <meshPhongMaterial color="#ccc4aa" flatShading />
+      </mesh>
+      {/* Moon glow */}
+      <pointLight color="#fffbe6" intensity={2} distance={15} />
+
+      {/* Gnome sitting on top */}
+      <group position={[0, 3.2, 0.5]}>
+        {/* Body */}
+        <mesh position={[0, 0.4, 0]}>
+          <cylinderGeometry args={[0.25, 0.35, 0.8, 6]} />
+          <meshPhongMaterial color="#3b82f6" flatShading />
+        </mesh>
+        {/* Head */}
+        <mesh position={[0, 1.05, 0]}>
+          <sphereGeometry args={[0.28, 8, 8]} />
+          <meshPhongMaterial color="#fcd5b0" flatShading />
+        </mesh>
+        {/* Pointy hat */}
+        <mesh position={[0, 1.5, 0]}>
+          <coneGeometry args={[0.25, 0.6, 6]} />
+          <meshPhongMaterial color="#ef4444" flatShading />
+        </mesh>
+        {/* Hat tip ball */}
+        <mesh position={[0, 1.85, 0]}>
+          <sphereGeometry args={[0.08, 6, 6]} />
+          <meshPhongMaterial color="#ffffff" flatShading />
+        </mesh>
+        {/* Eyes (tiny dark spheres) */}
+        <mesh position={[-0.1, 1.1, 0.22]}>
+          <sphereGeometry args={[0.04, 6, 6]} />
+          <meshBasicMaterial color="#000000" />
+        </mesh>
+        <mesh position={[0.1, 1.1, 0.22]}>
+          <sphereGeometry args={[0.04, 6, 6]} />
+          <meshBasicMaterial color="#000000" />
+        </mesh>
+        {/* Legs dangling */}
+        <mesh position={[-0.15, -0.15, 0.15]} rotation={[0.3, 0, 0]}>
+          <cylinderGeometry args={[0.08, 0.08, 0.5, 4]} />
+          <meshPhongMaterial color="#1e3a5f" flatShading />
+        </mesh>
+        <mesh position={[0.15, -0.15, 0.15]} rotation={[0.3, 0, 0]}>
+          <cylinderGeometry args={[0.08, 0.08, 0.5, 4]} />
+          <meshPhongMaterial color="#1e3a5f" flatShading />
+        </mesh>
+        {/* Waving arm (animated) */}
+        <group ref={gnomeArmRef} position={[0.35, 0.7, 0]}>
+          <mesh position={[0, 0.25, 0]}>
+            <cylinderGeometry args={[0.06, 0.06, 0.5, 4]} />
+            <meshPhongMaterial color="#3b82f6" flatShading />
+          </mesh>
+          {/* Hand */}
+          <mesh position={[0, 0.55, 0]}>
+            <sphereGeometry args={[0.08, 6, 6]} />
+            <meshPhongMaterial color="#fcd5b0" flatShading />
+          </mesh>
+        </group>
+      </group>
+    </group>
+  );
+};
+
+// ═══════ ORBITING SPACE SHUTTLE / SPUTNIK ═══════
+const SHUTTLE_ORBIT_HEIGHT = 42;
+const SHUTTLE_ORBIT_RADIUS = 35;
+
+const SpaceShuttle = ({ height }: { height: number }) => {
+  const groupRef = useRef<THREE.Group>(null!);
+  const crossed = height > SHUTTLE_ORBIT_HEIGHT;
+
+  useFrame(({ clock }) => {
+    if (!groupRef.current) return;
+    const t = clock.elapsedTime * 0.15; // slow orbit
+    groupRef.current.position.set(
+      Math.cos(t) * SHUTTLE_ORBIT_RADIUS,
+      SHUTTLE_ORBIT_HEIGHT + Math.sin(t * 0.7) * 3,
+      Math.sin(t) * SHUTTLE_ORBIT_RADIUS
+    );
+    // Face direction of travel
+    groupRef.current.rotation.y = -t + Math.PI / 2;
+  });
+
+  return (
+    <group ref={groupRef}>
+      {/* Fuselage */}
+      <mesh rotation={[0, 0, Math.PI / 2]}>
+        <cylinderGeometry args={[0.3, 0.6, 3.5, 6]} />
+        <meshPhongMaterial color={crossed ? '#00ff88' : '#cccccc'} emissive={crossed ? '#00ff88' : '#888888'} emissiveIntensity={0.2} flatShading />
+      </mesh>
+      {/* Nose cone */}
+      <mesh position={[1.8, 0, 0]} rotation={[0, 0, -Math.PI / 2]}>
+        <coneGeometry args={[0.3, 0.8, 6]} />
+        <meshPhongMaterial color="#ff6644" flatShading />
+      </mesh>
+      {/* Wings */}
+      <mesh position={[-0.5, 0, 0]} rotation={[0, 0, 0]} scale={[1, 0.1, 1]}>
+        <boxGeometry args={[1.5, 1, 3]} />
+        <meshPhongMaterial color={crossed ? '#00cc66' : '#999999'} flatShading />
+      </mesh>
+      {/* Tail fin */}
+      <mesh position={[-1.5, 0.5, 0]} rotation={[0, 0, 0]} scale={[1, 1, 0.1]}>
+        <boxGeometry args={[0.8, 1.2, 1]} />
+        <meshPhongMaterial color="#ff6644" flatShading />
+      </mesh>
+      {/* Engine glow */}
+      <mesh position={[-2, 0, 0]}>
+        <sphereGeometry args={[0.25, 6, 6]} />
+        <meshBasicMaterial color="#ff8800" transparent opacity={0.7} />
+      </mesh>
+      <pointLight position={[-2, 0, 0]} color="#ff8800" intensity={3} distance={8} />
+      {/* Main glow */}
+      <pointLight color={crossed ? '#00ff88' : '#ffffff'} intensity={1.5} distance={12} />
+      {/* Label */}
+      <Html position={[0, 1.5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+        <div style={{
+          color: crossed ? '#00ff88' : '#aaaaaa',
+          fontSize: '12px',
+          fontFamily: "'Courier New', monospace",
+          textShadow: `0 0 6px ${crossed ? '#00ff88' : '#666'}`,
+          whiteSpace: 'nowrap',
+          userSelect: 'none',
+        }}>
+          {crossed ? '\u2605 SHUTTLE CROSSED \u2605' : '\u{1F680} SPACE SHUTTLE'}
+        </div>
+      </Html>
+    </group>
+  );
+};
+
+// ═══════ FLYING PLANE (star-trail, crashes tower on contact) ═══════
+const PLANE_MIN_Y = 8;
+const PLANE_MAX_Y = 26;
+const PLANE_CRASH_COOLDOWN = 15; // seconds between crashes
+
+const FlyingPlane: React.FC<{ towerHeight: number; onCrash: () => void }> = ({ towerHeight, onCrash }) => {
+  const groupRef = useRef<THREE.Group>(null!);
+  const trailRef = useRef<THREE.InstancedMesh>(null!);
+  const lastCrashTime = useRef(-PLANE_CRASH_COOLDOWN); // allow crash immediately
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  // Trail particles — ring buffer
+  const TRAIL_COUNT = 60;
+  const trailData = useRef<{ x: number; y: number; z: number; born: number }[]>(
+    Array.from({ length: TRAIL_COUNT }, () => ({ x: 0, y: -999, z: 0, born: 0 }))
+  );
+  const trailIdx = useRef(0);
+
+  // Random flight params — uses refs so they persist across frames
+  const phaseX = useRef(Math.random() * Math.PI * 2);
+  const phaseZ = useRef(Math.random() * Math.PI * 2);
+  const phaseY = useRef(Math.random() * Math.PI * 2);
+  const speedX = useRef(0.15 + Math.random() * 0.1);
+  const speedZ = useRef(0.12 + Math.random() * 0.1);
+  const speedY = useRef(0.08 + Math.random() * 0.06);
+  const radiusXZ = useRef(18 + Math.random() * 8);
+
+  useFrame(({ clock }) => {
+    if (!groupRef.current) return;
+    const t = clock.elapsedTime;
+
+    // Lissajous-like path — plane always keeps flying
+    const x = Math.sin(t * speedX.current + phaseX.current) * radiusXZ.current;
+    const z = Math.cos(t * speedZ.current + phaseZ.current) * radiusXZ.current;
+    const y = PLANE_MIN_Y + (PLANE_MAX_Y - PLANE_MIN_Y) * (0.5 + 0.5 * Math.sin(t * speedY.current + phaseY.current));
+
+    groupRef.current.position.set(x, y, z);
+
+    // Face direction of travel (velocity = derivative of position)
+    const vx = Math.cos(t * speedX.current + phaseX.current) * speedX.current * radiusXZ.current;
+    const vz = -Math.sin(t * speedZ.current + phaseZ.current) * speedZ.current * radiusXZ.current;
+    // The plane model nose points along local +Z, so atan2(vx, vz) is correct
+    groupRef.current.rotation.y = Math.atan2(vx, vz);
+    // Gentle banking into turns
+    groupRef.current.rotation.z = -vx * 0.015;
+    // Slight pitch from climbing/descending
+    const vy = (PLANE_MAX_Y - PLANE_MIN_Y) * 0.5 * Math.cos(t * speedY.current + phaseY.current) * speedY.current;
+    groupRef.current.rotation.x = vy * 0.04;
+
+    // Star trail — drop a star every few frames
+    if (Math.floor(t * 20) % 2 === 0) {
+      const idx = trailIdx.current % TRAIL_COUNT;
+      trailData.current[idx] = { x, y: y - 0.5, z, born: t };
+      trailIdx.current++;
+    }
+
+    // Update trail instanced mesh
+    if (trailRef.current) {
+      trailData.current.forEach((p, i) => {
+        const age = t - p.born;
+        if (age > 2 || p.born === 0) {
+          dummy.scale.set(0, 0, 0);
+        } else {
+          const fade = 1 - age / 2;
+          const s = 0.12 * fade;
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.scale.set(s, s, s);
+          dummy.rotation.set(age * 3, age * 2, 0);
+        }
+        dummy.updateMatrix();
+        trailRef.current.setMatrixAt(i, dummy.matrix);
+      });
+      trailRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    // ── Tower collision check (with cooldown so it doesn't fire repeatedly) ──
+    if (towerHeight > 3 && (t - lastCrashTime.current) > PLANE_CRASH_COOLDOWN) {
+      const distFromCenter = Math.sqrt(x * x + z * z);
+      if (distFromCenter < 3.5 && y < towerHeight + 1 && y > 0) {
+        lastCrashTime.current = t;
+        onCrash();
+      }
+    }
+  });
+
+  return (
+    <>
+      <group ref={groupRef}>
+        {/* Inner group rotated so the model's nose faces local +Z */}
+        <group rotation={[0, -Math.PI / 2, 0]}>
+          {/* Fuselage (cylinder along X via Z-rotation) */}
+          <mesh rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.12, 0.2, 1.4, 5]} />
+            <meshPhongMaterial color="#ff6699" flatShading />
+          </mesh>
+          {/* Nose cone */}
+          <mesh position={[0.8, 0, 0]} rotation={[0, 0, -Math.PI / 2]}>
+            <coneGeometry args={[0.12, 0.4, 5]} />
+            <meshPhongMaterial color="#ff3366" flatShading />
+          </mesh>
+          {/* Wings (spread along Z) */}
+          <mesh scale={[0.6, 0.05, 1]}>
+            <boxGeometry args={[1, 1, 2]} />
+            <meshPhongMaterial color="#ffaacc" flatShading />
+          </mesh>
+          {/* Tail fin (vertical) */}
+          <mesh position={[-0.7, 0.25, 0]} scale={[0.3, 0.5, 0.06]}>
+            <boxGeometry args={[0.6, 0.8, 1]} />
+            <meshPhongMaterial color="#ff3366" flatShading />
+          </mesh>
+          {/* Propeller ring */}
+          <mesh position={[1.0, 0, 0]}>
+            <torusGeometry args={[0.15, 0.02, 4, 8]} />
+            <meshBasicMaterial color="#ffffff" />
+          </mesh>
+          {/* Engine glow */}
+          <pointLight position={[-0.8, 0, 0]} color="#ff6699" intensity={2} distance={6} />
+          {/* Headlight */}
+          <pointLight position={[1.0, 0, 0]} color="#ffffee" intensity={1.5} distance={8} />
+        </group>
+      </group>
+
+      {/* Star trail */}
+      <instancedMesh ref={trailRef} args={[undefined as any, undefined as any, TRAIL_COUNT]}>
+        <octahedronGeometry args={[1, 0]} />
+        <meshBasicMaterial color="#ffee88" transparent opacity={0.8} />
+      </instancedMesh>
+    </>
+  );
+};
+
+// ═══════ CAT ATTACK (runs across the field, messes up shapes) ═══════
+interface CatAttackProps {
+  onComplete: () => void;
+}
+
+const CatAttack: React.FC<CatAttackProps> = ({ onComplete }) => {
+  const groupRef = useRef<THREE.Group>(null!);
+  const startTime = useRef(Date.now());
+  const completedRef = useRef(false);
+  const pushedRef = useRef(false);
+
+  const DURATION = 3.5; // seconds
+  // Random start/end edges
+  const startX = useRef(-20 + Math.random() * 5);
+  const endX = useRef(20 + Math.random() * 5);
+  const startZ = useRef((Math.random() - 0.5) * 10);
+  const endZ = useRef((Math.random() - 0.5) * 10);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    const t = Math.min(1, elapsed / DURATION);
+
+    // Ease-in-out
+    const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+    const x = startX.current + (endX.current - startX.current) * eased;
+    const z = startZ.current + (endZ.current - startZ.current) * eased;
+    const bounce = Math.abs(Math.sin(elapsed * 8)) * 0.5; // bouncy run
+    groupRef.current.position.set(x, bounce + 0.5, z);
+    // Face direction of movement
+    groupRef.current.rotation.y = Math.atan2(endZ.current - startZ.current, endX.current - startX.current);
+
+    // Fade out in last 20%
+    const fade = t > 0.8 ? (1 - t) / 0.2 : 1;
+    groupRef.current.scale.setScalar(fade);
+
+    // Push bodies when cat passes through the center area (~40% to 70% of path)
+    if (t > 0.3 && t < 0.7 && !pushedRef.current) {
+      pushedRef.current = true;
+      // Apply lateral impulse to all bodies from cat's position
+      applyPhysicsExplosion([x, 1, z], 6);
+    }
+
+    if (elapsed >= DURATION && !completedRef.current) {
+      completedRef.current = true;
+      onComplete();
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={[startX.current, 0.5, startZ.current]}>
+      {/* Cat body */}
+      <mesh position={[0, 0.4, 0]}>
+        <boxGeometry args={[1.6, 0.8, 0.9]} />
+        <meshPhongMaterial color="#ff8c42" flatShading />
+      </mesh>
+      {/* Head */}
+      <mesh position={[0.9, 0.8, 0]}>
+        <sphereGeometry args={[0.45, 8, 8]} />
+        <meshPhongMaterial color="#ff8c42" flatShading />
+      </mesh>
+      {/* Ears */}
+      <mesh position={[1.0, 1.3, -0.2]}>
+        <coneGeometry args={[0.12, 0.3, 4]} />
+        <meshPhongMaterial color="#ff6b20" flatShading />
+      </mesh>
+      <mesh position={[1.0, 1.3, 0.2]}>
+        <coneGeometry args={[0.12, 0.3, 4]} />
+        <meshPhongMaterial color="#ff6b20" flatShading />
+      </mesh>
+      {/* Eyes */}
+      <mesh position={[1.25, 0.9, -0.15]}>
+        <sphereGeometry args={[0.08, 6, 6]} />
+        <meshBasicMaterial color="#00ff00" />
+      </mesh>
+      <mesh position={[1.25, 0.9, 0.15]}>
+        <sphereGeometry args={[0.08, 6, 6]} />
+        <meshBasicMaterial color="#00ff00" />
+      </mesh>
+      {/* Tail (curved up) */}
+      <mesh position={[-1.0, 0.8, 0]} rotation={[0, 0, 0.8]}>
+        <cylinderGeometry args={[0.06, 0.06, 1.0, 4]} />
+        <meshPhongMaterial color="#ff8c42" flatShading />
+      </mesh>
+      <mesh position={[-1.3, 1.3, 0]} rotation={[0, 0, 1.5]}>
+        <cylinderGeometry args={[0.06, 0.04, 0.5, 4]} />
+        <meshPhongMaterial color="#ff6b20" flatShading />
+      </mesh>
+      {/* Legs */}
+      {[[-0.5, -0.15, -0.35], [-0.5, -0.15, 0.35], [0.4, -0.15, -0.35], [0.4, -0.15, 0.35]].map((pos, i) => (
+        <mesh key={i} position={pos as [number, number, number]}>
+          <cylinderGeometry args={[0.08, 0.08, 0.5, 4]} />
+          <meshPhongMaterial color="#ff8c42" flatShading />
+        </mesh>
+      ))}
+      {/* Mischief glow */}
+      <pointLight color="#ff6600" intensity={4} distance={10} />
+      {/* Label */}
+      <Html position={[0, 2, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+        <div style={{
+          fontSize: '24px',
+          userSelect: 'none',
+          textShadow: '0 0 10px #ff6600',
+        }}>
+          {'\u{1F63C}'}
+        </div>
+      </Html>
+    </group>
+  );
+};
+
 // ═══════ PHYSICS MONITOR ═══════
 const PhysicsMonitor: React.FC<{ onUpdate: (h: number, f: boolean, s: boolean) => void }> = ({ onUpdate }) => {
   const lastUpdate = useRef(0);
@@ -1111,6 +1524,9 @@ const GameScene: React.FC<GameSceneProps> = ({
   chestOpenEffect,
   wateringCanActive,
   onWateringCanComplete,
+  catAttackActive,
+  onCatAttackComplete,
+  onPlaneCrash,
 }) => {
   const handleUpdate = useCallback((h: number, f: boolean, s: boolean) => {
     onPhysicsUpdate(h, f, s);
@@ -1192,6 +1608,15 @@ const GameScene: React.FC<GameSceneProps> = ({
       {/* Small floating asteroids / debris */}
       <SpaceDebris />
 
+      {/* Moon with waving gnome */}
+      <MoonGnome />
+
+      {/* Little plane flying around — crashes tower on contact */}
+      {onPlaneCrash && <FlyingPlane towerHeight={currentHeight} onCrash={onPlaneCrash} />}
+
+      {/* Orbiting space shuttle */}
+      <SpaceShuttle height={currentHeight} />
+
       {/* TOWERSPHERE */}
       <Towersphere height={currentHeight} />
 
@@ -1208,6 +1633,9 @@ const GameScene: React.FC<GameSceneProps> = ({
       {chestOpenEffect?.type === 'super' && (
         <SpawnSparkles key={chestOpenEffect.key} position={chestOpenEffect.position} />
       )}
+      {chestOpenEffect?.type === 'cat' && (
+        <SpawnSparkles key={chestOpenEffect.key} position={chestOpenEffect.position} />
+      )}
 
       {/* Flying objects (auto-stack animation) */}
       {flyingItems && flyingItems.length > 0 && onFlyingComplete && (
@@ -1217,6 +1645,11 @@ const GameScene: React.FC<GameSceneProps> = ({
       {/* Watering can animation (superchest effect) */}
       {wateringCanActive && onWateringCanComplete && (
         <WateringCan towerHeight={currentHeight} onComplete={onWateringCanComplete} />
+      )}
+
+      {/* Cat attack animation */}
+      {catAttackActive && onCatAttackComplete && (
+        <CatAttack onComplete={onCatAttackComplete} />
       )}
 
       {/* Freeze visual — blue tint on all stacked objects */}

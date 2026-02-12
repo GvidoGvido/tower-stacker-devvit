@@ -109,8 +109,8 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
       position[2] + centroid[2],
     ] as [number, number, number],
     shapes,
-    linearDamping: 0.4,
-    angularDamping: 0.6,
+    linearDamping: 0.55,
+    angularDamping: 0.7,
   }));
 
   // Register body for chest effects (explosion, freeze)

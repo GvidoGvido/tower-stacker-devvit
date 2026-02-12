@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useRef, useMemo, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Float, Html } from '@react-three/drei';
@@ -86,6 +86,60 @@ const ParticleSystem: React.FC<ParticleSystemProps> = ({ count, color, type, spr
   );
 };
 
+// Text that pops in then fades out over ~1.5s
+const FadingCrashText = () => {
+  const startTime = useRef(Date.now());
+  const [opacity, setOpacity] = useState(1);
+
+  useFrame(() => {
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    setOpacity(Math.max(0, 1 - elapsed / 1.5));
+  });
+
+  if (opacity <= 0) return null;
+
+  return (
+    <>
+      <Float speed={8} rotationIntensity={3} floatIntensity={4}>
+        <Html position={[0, 5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+          <div style={{
+            color: '#ff00ff',
+            fontSize: '48px',
+            fontWeight: 'bold',
+            fontFamily: "'Courier New', Courier, monospace",
+            textShadow: '0 0 10px #ff00ff, 0 0 20px #ff00ff, 2px 2px 0 #000',
+            whiteSpace: 'nowrap',
+            userSelect: 'none',
+            opacity,
+            transform: `scale(${0.5 + opacity * 0.5})`,
+            transition: 'none',
+          }}>
+            CRASH!
+          </div>
+        </Html>
+      </Float>
+      <Float speed={6} rotationIntensity={2} floatIntensity={3}>
+        <Html position={[0, 2.5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+          <div style={{
+            color: '#00ffff',
+            fontSize: '24px',
+            fontWeight: 'bold',
+            fontFamily: "'Courier New', Courier, monospace",
+            textShadow: '0 0 8px #00ffff, 0 0 16px #00ffff, 1px 1px 0 #000',
+            whiteSpace: 'nowrap',
+            userSelect: 'none',
+            opacity,
+            transform: `scale(${0.5 + opacity * 0.5})`,
+            transition: 'none',
+          }}>
+            OH NO!
+          </div>
+        </Html>
+      </Float>
+    </>
+  );
+};
+
 export const CrumbleEffects: React.FC<{ active: boolean; height?: number }> = ({ active, height = 5 }) => {
   if (!active) return null;
 
@@ -102,37 +156,8 @@ export const CrumbleEffects: React.FC<{ active: boolean; height?: number }> = ({
       <ParticleSystem count={35} color="#8866aa" type="smoke" spread={20} />
       <ParticleSystem count={20} color="#ff88cc" type="smoke" spread={15} />
 
-      {/* Big dramatic floating text */}
-      <Float speed={8} rotationIntensity={3} floatIntensity={4}>
-        <Html position={[0, 5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
-          <div style={{
-            color: '#ff00ff',
-            fontSize: '48px',
-            fontWeight: 'bold',
-            fontFamily: "'Courier New', Courier, monospace",
-            textShadow: '0 0 10px #ff00ff, 0 0 20px #ff00ff, 2px 2px 0 #000',
-            whiteSpace: 'nowrap',
-            userSelect: 'none',
-          }}>
-            CRASH!
-          </div>
-        </Html>
-      </Float>
-      <Float speed={6} rotationIntensity={2} floatIntensity={3}>
-        <Html position={[0, 2.5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
-          <div style={{
-            color: '#00ffff',
-            fontSize: '24px',
-            fontWeight: 'bold',
-            fontFamily: "'Courier New', Courier, monospace",
-            textShadow: '0 0 8px #00ffff, 0 0 16px #00ffff, 1px 1px 0 #000',
-            whiteSpace: 'nowrap',
-            userSelect: 'none',
-          }}>
-            OH NO!
-          </div>
-        </Html>
-      </Float>
+      {/* Big dramatic floating text — fades out quickly */}
+      <FadingCrashText />
 
       {/* Glow light for dramatic effect */}
       <pointLight color="#ff0066" intensity={10} distance={30} />

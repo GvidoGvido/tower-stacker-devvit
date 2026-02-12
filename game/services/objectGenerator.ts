@@ -393,6 +393,26 @@ export function generateSuperChest(existingPositions: [number, number][]): Floor
   };
 }
 
+// Cat chest visual — purple box with paw marks
+const CAT_CHEST_PARTS: ShapeData[] = [
+  { type: 'box', args: [1.4, 1, 1.4], position: [0, 0.5, 0], rotation: [0, 0, 0], color: '#9333ea' },
+  { type: 'box', args: [1.5, 0.15, 1.5], position: [0, 1.05, 0], rotation: [0, 0.15, 0], color: '#a855f7' },
+  { type: 'sphere', args: [0.15, 6, 6], position: [0, 1.2, 0], rotation: [0, 0, 0], color: '#f0abfc' },
+];
+
+export function generateCatChest(existingPositions: [number, number][]): FloorObject {
+  const pos = randomFloorPosition(existingPositions);
+  return {
+    id: `catchest-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+    name: 'Cat Chest',
+    parts: [...CAT_CHEST_PARTS],
+    floorPosition: pos,
+    floorRotation: Math.random() * Math.PI * 2,
+    isChest: true,
+    chestType: 'cat',
+  };
+}
+
 /** Generate a single replacement object (random, not seeded). ~15% chance of chest. */
 export function generateSingleFloorObject(existingPositions: [number, number][]): FloorObject {
   const roll = Math.random();

@@ -40,11 +40,11 @@ export function Physics({
     const world = new CANNON.World();
     world.gravity.set(gravity[0], gravity[1], gravity[2]);
     world.broadphase = new CANNON.NaiveBroadphase();
-    (world.solver as any).iterations = 8;
-    world.defaultContactMaterial.friction = 0.8;
-    world.defaultContactMaterial.restitution = 0.05;
-    world.defaultContactMaterial.contactEquationStiffness = 1e8;
-    world.defaultContactMaterial.contactEquationRelaxation = 3;
+    (world.solver as any).iterations = 12;
+    world.defaultContactMaterial.friction = 1.0;
+    world.defaultContactMaterial.restitution = 0.02;
+    world.defaultContactMaterial.contactEquationStiffness = 1e9;
+    world.defaultContactMaterial.contactEquationRelaxation = 4;
     worldRef.current = world;
   }
 

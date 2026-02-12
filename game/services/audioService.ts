@@ -465,6 +465,83 @@ class AudioService {
     noise.start(ctx.currentTime + 0.5);
   }
 
+  /** Synthesized cat meow */
+  playCatMeow() {
+    this.init();
+    const ctx = this.ctx!;
+    // Main meow tone — sine sweeping up then down (like "meeeoow")
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(300, ctx.currentTime);
+    osc.frequency.linearRampToValueAtTime(700, ctx.currentTime + 0.15);
+    osc.frequency.linearRampToValueAtTime(500, ctx.currentTime + 0.35);
+    osc.frequency.linearRampToValueAtTime(250, ctx.currentTime + 0.6);
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.12, ctx.currentTime + 0.05);
+    gain.gain.linearRampToValueAtTime(0.1, ctx.currentTime + 0.35);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.65);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.65);
+
+    // Second harmonic for "nasal" quality
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(600, ctx.currentTime);
+    osc2.frequency.linearRampToValueAtTime(1400, ctx.currentTime + 0.15);
+    osc2.frequency.linearRampToValueAtTime(1000, ctx.currentTime + 0.35);
+    osc2.frequency.linearRampToValueAtTime(500, ctx.currentTime + 0.6);
+    gain2.gain.setValueAtTime(0, ctx.currentTime);
+    gain2.gain.linearRampToValueAtTime(0.04, ctx.currentTime + 0.05);
+    gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+    osc2.connect(gain2);
+    gain2.connect(ctx.destination);
+    osc2.start(ctx.currentTime);
+    osc2.stop(ctx.currentTime + 0.55);
+
+    // Breathy noise layer
+    const bufferSize = Math.floor(ctx.sampleRate * 0.4);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * 0.08 * Math.sin(i / bufferSize * Math.PI);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1200, ctx.currentTime);
+    filter.Q.setValueAtTime(3, ctx.currentTime);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.06, ctx.currentTime);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(ctx.currentTime);
+
+    // Second meow 0.5s later (double meow)
+    setTimeout(() => {
+      if (!this.ctx) return;
+      const c = this.ctx;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(350, c.currentTime);
+      o.frequency.linearRampToValueAtTime(650, c.currentTime + 0.12);
+      o.frequency.linearRampToValueAtTime(200, c.currentTime + 0.45);
+      g.gain.setValueAtTime(0.1, c.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.5);
+      o.connect(g);
+      g.connect(c.destination);
+      o.start(c.currentTime);
+      o.stop(c.currentTime + 0.5);
+    }, 500);
+  }
+
   /** Whoosh for auto-stack */
   playAutoStack() {
     this.init();
