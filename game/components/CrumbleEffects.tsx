@@ -104,7 +104,7 @@ export const CrumbleEffects: React.FC<{ active: boolean; height?: number }> = ({
 
       {/* Big dramatic floating text */}
       <Float speed={8} rotationIntensity={3} floatIntensity={4}>
-        <Html position={[0, 5, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[0, 5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
           <div style={{
             color: '#ff00ff',
             fontSize: '48px',
@@ -119,7 +119,7 @@ export const CrumbleEffects: React.FC<{ active: boolean; height?: number }> = ({
         </Html>
       </Float>
       <Float speed={6} rotationIntensity={2} floatIntensity={3}>
-        <Html position={[0, 2.5, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[0, 2.5, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
           <div style={{
             color: '#00ffff',
             fontSize: '24px',

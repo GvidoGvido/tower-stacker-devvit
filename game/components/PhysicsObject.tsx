@@ -3,7 +3,7 @@ import { useCompoundBody } from '../services/mainThreadPhysics';
 import { ThreeEvent } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import { ShapeData, getLabelY } from '../types';
-import { physicsState } from '../services/physicsStore';
+import { physicsState, registerBody, unregisterBody, rotateBodyY } from '../services/physicsStore';
 
 interface PhysicsObjectProps {
   id: string;
@@ -11,6 +11,7 @@ interface PhysicsObjectProps {
   parts: ShapeData[];
   position: [number, number, number];
   mass?: number;
+  isHolder?: boolean;
   onPickUp?: (id: string) => void;
 }
 
@@ -68,7 +69,7 @@ function mapShapeToPhysics(part: ShapeData) {
   }
 }
 
-const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position, mass = 1, onPickUp }) => {
+const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position, mass = 1, isHolder, onPickUp }) => {
   const [hovered, setHovered] = useState(false);
 
   if (!parts || parts.length === 0) return null;
@@ -100,7 +101,7 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
   const shapes = centeredParts.map(mapShapeToPhysics);
 
   // Body position is shifted by centroid so center of mass = geometric center
-  const [ref, api] = useCompoundBody(() => ({
+  const [ref, api, bodyRef] = useCompoundBody(() => ({
     mass,
     position: [
       position[0] + centroid[0],
@@ -108,9 +109,15 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
       position[2] + centroid[2],
     ] as [number, number, number],
     shapes,
-    linearDamping: 0.3,
-    angularDamping: 0.5,
+    linearDamping: 0.4,
+    angularDamping: 0.6,
   }));
+
+  // Register body for chest effects (explosion, freeze)
+  useEffect(() => {
+    if (bodyRef.current) registerBody(id, bodyRef.current);
+    return () => unregisterBody(id);
+  }, [id, bodyRef]);
 
   // Subscribe to position & velocity, write into shared physics store
   useEffect(() => {
@@ -130,6 +137,26 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
       delete physicsState.bodyPositions3D[id];
     };
   }, [api, id]);
+
+  // Rotation button style (shared between CW and CCW)
+  const rotBtnStyle: React.CSSProperties = {
+    width: '26px',
+    height: '26px',
+    borderRadius: '50%',
+    border: '2px solid #ff69b4',
+    background: 'rgba(192, 132, 252, 0.85)',
+    color: '#fff',
+    fontSize: '14px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    textShadow: '0 0 6px #c084fc',
+    boxShadow: '0 0 8px rgba(192, 132, 252, 0.6), 0 0 14px rgba(255, 105, 180, 0.3)',
+    userSelect: 'none',
+    WebkitTapHighlightColor: 'transparent',
+  };
 
   return (
     <group
@@ -156,7 +183,7 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
       ))}
       {hovered && onPickUp && (
         <>
-          <Html position={[0, labelY, 0]} center style={{ pointerEvents: 'none' }}>
+          <Html position={[0, labelY, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
             <div style={{
               color: '#ffffff',
               fontSize: '14px',
@@ -170,6 +197,43 @@ const PhysicsObject: React.FC<PhysicsObjectProps> = ({ id, name, parts, position
             </div>
           </Html>
           <pointLight color="#ff00ff" intensity={3} distance={5} />
+        </>
+      )}
+      {/* Rotation controls for support holders — rendered as HTML overlay buttons.
+          DOM clicks are completely separate from R3F's raycast event system,
+          so these can NEVER accidentally trigger the 3D mesh pickup handler. */}
+      {isHolder && (
+        <>
+          <Html position={[0, labelY + 0.3, 0]} center zIndexRange={[4, 2]}
+            distanceFactor={8}
+            style={{ pointerEvents: 'auto' }}
+          >
+            <div
+              style={{ display: 'flex', gap: '14px', userSelect: 'none' }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              <button
+                style={rotBtnStyle}
+                onClick={(e) => { e.stopPropagation(); e.preventDefault(); rotateBodyY(id, -Math.PI / 6); }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+              >
+                {'\u21BA'}
+              </button>
+              <button
+                style={rotBtnStyle}
+                onClick={(e) => { e.stopPropagation(); e.preventDefault(); rotateBodyY(id, Math.PI / 6); }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+              >
+                {'\u21BB'}
+              </button>
+            </div>
+          </Html>
+          {/* Green glow to indicate it's a support */}
+          <pointLight color="#4ade80" intensity={2} distance={6} position={[0, 1, 0]} />
         </>
       )}
     </group>

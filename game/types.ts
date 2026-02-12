@@ -34,6 +34,7 @@ export interface StackerObject {
   parts: ShapeData[];
   mass: number;
   position: [number, number, number];
+  isHolder?: boolean;
 }
 
 export interface FloorObject {
@@ -42,6 +43,21 @@ export interface FloorObject {
   parts: ShapeData[];
   floorPosition: [number, number, number];
   floorRotation: number;
+  isChest?: boolean;
+  chestType?: 'gold' | 'red' | 'super';
+  goldEffect?: GoldEffect; // pre-determined for icon hints
+  isHolder?: boolean;
+}
+
+export type GoldEffect = 'bonus_points' | 'time_bonus' | 'freeze' | 'auto_stack';
+export type SuperEffect = 'watering_can';
+export type RedEffect = 'explosion' | 'time_penalty';
+export type ChestEffect = GoldEffect | RedEffect;
+
+export interface ActiveEffect {
+  type: ChestEffect;
+  label: string;
+  expiresAt: number; // Date.now() + duration, or 0 for instant
 }
 
 export interface GameState {

@@ -4,7 +4,7 @@ import { Physics, usePlaneBody } from '../services/mainThreadPhysics';
 import { OrbitControls, Stars, Float, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import PhysicsObject from './PhysicsObject';
-import { FloorObject, StackerObject, ShapeType, getLabelY } from '../types';
+import { FloorObject, StackerObject, ShapeType, getLabelY, ActiveEffect } from '../types';
 import { CrumbleEffects } from './CrumbleEffects';
 import { getMaxHeight, hasAnyFallen, isSettled } from '../services/physicsStore';
 
@@ -74,6 +74,12 @@ interface GameSceneProps {
   onPhysicsUpdate: (height: number, fallen: boolean, settled: boolean) => void;
   currentHeight: number;
   dropEffect: DropEffect | null;
+  flyingItems?: FlyingItem[];
+  onFlyingComplete?: () => void;
+  activeEffect?: ActiveEffect | null;
+  chestOpenEffect?: { position: [number, number, number]; type: 'gold' | 'red' | 'super'; key: number } | null;
+  wateringCanActive?: boolean;
+  onWateringCanComplete?: () => void;
 }
 
 // ═══════ SHAPE GEOMETRY HELPER ═══════
@@ -261,7 +267,7 @@ const FloorObjectMesh = ({ object, onClick, interactive }: {
         {/* Name label — positioned dynamically above tallest part */}
         {hovered && interactive && (
           <>
-            <Html position={[0, getLabelY(object.parts), 0]} center style={{ pointerEvents: 'none' }}>
+            <Html position={[0, getLabelY(object.parts), 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
               <div style={{
                 color: '#ffffff',
                 fontSize: '14px',
@@ -277,8 +283,185 @@ const FloorObjectMesh = ({ object, onClick, interactive }: {
             <pointLight color="#ff00ff" intensity={3} distance={5} />
           </>
         )}
+        {/* Chest glow — pulsing light + floating icon with hint */}
+        {object.isChest && <ChestGlow chestType={object.chestType!} goldEffect={object.goldEffect} />}
+        {/* Holder glow — green pulse */}
+        {object.isHolder && <HolderGlow />}
       </group>
     </>
+  );
+};
+
+// ═══════ HOLDER GLOW (green pulsing light for support holders) ═══════
+const HolderGlow = () => {
+  const lightRef = useRef<THREE.PointLight>(null!);
+  useFrame(({ clock }) => {
+    if (!lightRef.current) return;
+    lightRef.current.intensity = 2 + Math.sin(clock.elapsedTime * 2) * 1;
+  });
+  return (
+    <>
+      <pointLight ref={lightRef} color="#4ade80" intensity={3} distance={8} position={[0, 2, 0]} />
+      <Html position={[0, 3.0, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+        <div style={{
+          fontSize: '18px',
+          color: '#4ade80',
+          textShadow: '0 0 8px #4ade80, 0 0 16px #4ade80',
+          userSelect: 'none',
+          fontWeight: 'bold',
+          fontFamily: "'Courier New', monospace",
+        }}>
+          SUPPORT
+        </div>
+      </Html>
+    </>
+  );
+};
+
+// ═══════ CHEST GLOW (pulsing light + floating icon above chests) ═══════
+// Gold chests show a vague hint symbol for strategic opening:
+//   bonus_points → coin symbol, time_bonus → clock, freeze → snowflake, auto_stack → blocks
+const GOLD_HINT_ICONS: Record<string, string> = {
+  bonus_points: '\u25C9', // ◉ (coin-like)
+  time_bonus: '\u29D7',   // ⧗ (hourglass-like)
+  freeze: '\u2744',       // ❄ (snowflake)
+  auto_stack: '\u25A6',   // ▦ (grid/blocks)
+};
+
+const ChestGlow = ({ chestType, goldEffect }: { chestType: 'gold' | 'red' | 'super'; goldEffect?: string }) => {
+  const lightRef = useRef<THREE.PointLight>(null!);
+  const light2Ref = useRef<THREE.PointLight>(null!);
+  const color = chestType === 'super' ? '#fde68a' : chestType === 'gold' ? '#fbbf24' : '#ef4444';
+
+  useFrame(({ clock }) => {
+    if (lightRef.current) {
+      lightRef.current.intensity = (chestType === 'super' ? 4 : 2) + Math.sin(clock.elapsedTime * 3) * 1.5;
+    }
+    if (light2Ref.current) {
+      light2Ref.current.intensity = 2 + Math.sin(clock.elapsedTime * 5) * 2;
+    }
+  });
+
+  const hintIcon = chestType === 'gold' && goldEffect ? GOLD_HINT_ICONS[goldEffect] || '?' : '!';
+
+  return (
+    <>
+      <pointLight ref={lightRef} color={color} intensity={3} distance={chestType === 'super' ? 14 : 8} position={[0, 1.5, 0]} />
+      {chestType === 'super' && (
+        <pointLight ref={light2Ref} color="#ffffff" intensity={3} distance={10} position={[0, 2.5, 0]} />
+      )}
+      <Html position={[0, chestType === 'super' ? 2.6 : 2.0, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
+        <div style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '2px',
+          userSelect: 'none',
+        }}>
+          {chestType === 'super' ? (
+            <div style={{
+              fontSize: '26px',
+              textShadow: '0 0 12px #fde68a, 0 0 24px #fbbf24, 0 0 40px #f59e0b',
+              animation: 'pulse 1s ease-in-out infinite',
+              color: '#fde68a',
+            }}>
+              {'\u2B50\uFE0F'}
+            </div>
+          ) : (
+            <>
+              <div style={{
+                fontSize: '22px',
+                textShadow: `0 0 10px ${color}, 0 0 20px ${color}`,
+                animation: 'pulse 1.5s ease-in-out infinite',
+              }}>
+                {chestType === 'red' ? '!' : '?'}
+              </div>
+              {chestType === 'gold' && hintIcon !== '?' && (
+                <div style={{
+                  fontSize: '14px',
+                  color: '#fbbf24',
+                  textShadow: '0 0 6px #fbbf24',
+                  opacity: 0.7,
+                }}>
+                  {hintIcon}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </Html>
+    </>
+  );
+};
+
+// ═══════ FLYING OBJECTS (auto-stack animation) ═══════
+interface FlyingItem {
+  id: string;
+  parts: import('../types').ShapeData[];
+  startPos: [number, number, number];
+  endPos: [number, number, number];
+}
+
+const FlyingObjects = ({ items, onComplete }: {
+  items: FlyingItem[];
+  onComplete: () => void;
+}) => {
+  const startTime = useRef(Date.now());
+  const completed = useRef(false);
+  const duration = 1.2; // seconds
+
+  useFrame(() => {
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    if (elapsed >= duration && !completed.current) {
+      completed.current = true;
+      onComplete();
+    }
+  });
+
+  return (
+    <>
+      {items.map((item) => (
+        <FlyingSingleObject key={item.id} item={item} duration={duration} startTime={startTime.current} />
+      ))}
+    </>
+  );
+};
+
+const FlyingSingleObject = ({ item, duration, startTime }: {
+  item: FlyingItem;
+  duration: number;
+  startTime: number;
+}) => {
+  const groupRef = useRef<THREE.Group>(null!);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const elapsed = (Date.now() - startTime) / 1000;
+    const t = Math.min(1, elapsed / duration);
+    // Ease-in-out cubic
+    const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+    // Arc trajectory: lerp XZ, arc Y upward then down
+    const x = item.startPos[0] + (item.endPos[0] - item.startPos[0]) * eased;
+    const z = item.startPos[2] + (item.endPos[2] - item.startPos[2]) * eased;
+    const baseY = item.startPos[1] + (item.endPos[1] - item.startPos[1]) * eased;
+    const arcHeight = 8 * Math.sin(t * Math.PI); // arc peaks at midpoint
+    groupRef.current.position.set(x, baseY + arcHeight, z);
+    groupRef.current.rotation.y = t * Math.PI * 2; // spin as they fly
+    const scale = 0.5 + eased * 0.5;
+    groupRef.current.scale.setScalar(scale);
+  });
+
+  return (
+    <group ref={groupRef}>
+      {item.parts.map((part, i) => (
+        <mesh key={i} position={part.position} rotation={part.rotation}>
+          <ShapeGeometry type={part.type} args={part.args} />
+          <meshPhongMaterial color={part.color} emissive={part.color} emissiveIntensity={0.3} transparent opacity={0.8} />
+        </mesh>
+      ))}
+      <pointLight color="#00ffff" intensity={2} distance={4} />
+    </group>
   );
 };
 
@@ -316,7 +499,6 @@ const GhostPreview = ({ heldObject, dropHeight }: { heldObject: FloorObject; dro
     raycaster.setFromCamera(mouseNDC.current, camera);
     const hit = raycaster.ray.intersectPlane(plane, intersection);
     if (hit) {
-      // Clamp to reasonable area around center
       const x = Math.max(-15, Math.min(15, intersection.x));
       const z = Math.max(-15, Math.min(15, intersection.z));
       groupRef.current.position.set(x, dropHeight, z);
@@ -378,12 +560,21 @@ const DropPlane = ({ dropHeight, onDrop }: { dropHeight: number; onDrop: (pos: [
       }
     };
 
+    // Only place when clicking/tapping the 3D canvas itself — not HUD buttons
+    const isCanvasClick = (target: EventTarget | null): boolean => {
+      if (!target) return false;
+      const el = target as HTMLElement;
+      return el.tagName === 'CANVAS' || el.closest('canvas') !== null;
+    };
+
     const onClick = (e: MouseEvent) => {
       if (e.button !== 0) return;
+      if (!isCanvasClick(e.target)) return;
       doDrop(e.clientX, e.clientY);
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      if (!isCanvasClick(e.target)) return;
       if (e.changedTouches.length > 0) {
         const touch = e.changedTouches[0];
         doDrop(touch.clientX, touch.clientY);
@@ -581,7 +772,7 @@ const Towersphere = ({ height }: { height: number }) => {
         <meshBasicMaterial color="#00ccff" transparent opacity={0.15} />
       </mesh>
 
-      <Html position={[0, 2, 0]} center style={{ pointerEvents: 'none' }}>
+      <Html position={[0, 2, 0]} center zIndexRange={[1, 0]} style={{ pointerEvents: 'none' }}>
         <div style={{
           color: pierced ? '#00ff88' : '#00aaff',
           fontSize: '22px',
@@ -662,6 +853,202 @@ const DropSmoke = ({ position }: { position: [number, number, number] }) => {
   );
 };
 
+// ═══════ EXPLOSION BURST (big colorful blast for red chest) ═══════
+const ExplosionBurst = ({ position }: { position: [number, number, number] }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const startTime = useRef(Date.now());
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const count = 40;
+  const COLORS = [0xff0000, 0xff6600, 0xffff00, 0xff00ff, 0x00ffff, 0xff3366, 0xffaa00];
+
+  const particles = useMemo(() =>
+    Array.from({ length: count }, () => {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI;
+      const speed = 3 + Math.random() * 8;
+      return {
+        dx: Math.sin(phi) * Math.cos(theta) * speed,
+        dy: Math.cos(phi) * speed * 0.8 + 2, // bias upward
+        dz: Math.sin(phi) * Math.sin(theta) * speed,
+        scale: 0.2 + Math.random() * 0.5,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      };
+    })
+  , []);
+
+  useFrame(() => {
+    if (!meshRef.current) return;
+    const elapsed = (Date.now() - startTime.current) / 1000;
+    if (elapsed > 2.0) {
+      particles.forEach((_, i) => {
+        dummy.scale.set(0, 0, 0);
+        dummy.updateMatrix();
+        meshRef.current.setMatrixAt(i, dummy.matrix);
+      });
+      meshRef.current.instanceMatrix.needsUpdate = true;
+      return;
+    }
+
+    const fade = Math.max(0, 1 - elapsed / 2.0);
+    const gravity = -6 * elapsed * elapsed;
+    particles.forEach((p, i) => {
+      dummy.position.set(
+        position[0] + p.dx * elapsed * 0.5,
+        position[1] + p.dy * elapsed + gravity * 0.15,
+        position[2] + p.dz * elapsed * 0.5
+      );
+      const s = p.scale * fade * (1 + elapsed * 0.8);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <>
+      <instancedMesh ref={meshRef} args={[undefined as any, undefined as any, count]}>
+        <dodecahedronGeometry args={[1, 0]} />
+        <meshBasicMaterial color="#ff4400" transparent opacity={0.7} />
+      </instancedMesh>
+      {/* Central flash */}
+      <pointLight position={position} color="#ff4400" intensity={20} distance={30} decay={2} />
+    </>
+  );
+};
+
+// ═══════ WATERING CAN ANIMATION (superchest effect) ═══════
+interface WateringCanProps {
+  towerHeight: number;
+  onComplete: () => void;
+}
+
+const WateringCan: React.FC<WateringCanProps> = ({ towerHeight, onComplete }) => {
+  const groupRef = useRef<THREE.Group>(null!);
+  const waterRef = useRef<THREE.InstancedMesh>(null!);
+  const startTime = useRef(Date.now());
+  const completedRef = useRef(false);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const DURATION = 4.5; // total animation time in seconds
+  const WATER_COUNT = 60;
+  const canStartY = towerHeight + 12;
+
+  // Water droplet data — each one falls from the spout
+  const droplets = useMemo(() =>
+    Array.from({ length: WATER_COUNT }, (_, i) => ({
+      delay: 0.8 + (i / WATER_COUNT) * 2.5, // staggered start
+      speed: 3 + Math.random() * 4,
+      offsetX: (Math.random() - 0.5) * 2.5,
+      offsetZ: (Math.random() - 0.5) * 2.5,
+      scale: 0.08 + Math.random() * 0.12,
+    }))
+  , []);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    const elapsed = (Date.now() - startTime.current) / 1000;
+
+    // Phase 1: Can descends & tilts (0-1s)
+    if (elapsed < 1.0) {
+      const t = elapsed / 1.0;
+      groupRef.current.position.set(3, canStartY - t * 3, 3);
+      groupRef.current.rotation.set(0, elapsed * 0.5, -t * 0.6);
+    }
+    // Phase 2: Pouring (1s - 3.5s)
+    else if (elapsed < 3.5) {
+      groupRef.current.position.set(3, canStartY - 3, 3);
+      groupRef.current.rotation.set(0, elapsed * 0.5, -0.6 - Math.sin(elapsed * 2) * 0.05);
+    }
+    // Phase 3: Can rises & disappears (3.5-4.5s)
+    else if (elapsed < DURATION) {
+      const t = (elapsed - 3.5) / 1.0;
+      groupRef.current.position.set(3, canStartY - 3 + t * 8, 3);
+      groupRef.current.rotation.set(0, elapsed * 0.5, -0.6 + t * 0.6);
+      const s = 1 - t;
+      groupRef.current.scale.set(s, s, s);
+    } else {
+      groupRef.current.visible = false;
+    }
+
+    // Animate water droplets
+    if (waterRef.current) {
+      droplets.forEach((d, i) => {
+        const dropElapsed = elapsed - d.delay;
+        if (dropElapsed < 0 || dropElapsed > 2.5) {
+          dummy.scale.set(0, 0, 0);
+        } else {
+          // Spout position (tip of tilted can)
+          const spoutX = 3 + 1.5;
+          const spoutY = canStartY - 3 - 0.5;
+          const spoutZ = 3;
+
+          const fallT = dropElapsed;
+          const x = spoutX + d.offsetX * fallT * 0.3 - fallT * 1.2; // drift toward center
+          const y = spoutY - d.speed * fallT - 4.9 * fallT * fallT * 0.3;
+          const z = spoutZ + d.offsetZ * fallT * 0.3 - fallT * 1.2;
+
+          dummy.position.set(x, Math.max(0.1, y), z);
+          const fade = Math.max(0, 1 - dropElapsed / 2.5);
+          const s = d.scale * fade * 2;
+          dummy.scale.set(s, s, s);
+        }
+        dummy.updateMatrix();
+        waterRef.current.setMatrixAt(i, dummy.matrix);
+      });
+      waterRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    // Trigger callback once at the right moment
+    if (elapsed > 2.0 && !completedRef.current) {
+      completedRef.current = true;
+      onComplete();
+    }
+  });
+
+  return (
+    <>
+      {/* Watering Can model (simple geometric approximation) */}
+      <group ref={groupRef} position={[3, canStartY, 3]}>
+        {/* Body — main cylinder */}
+        <mesh position={[0, 0, 0]}>
+          <cylinderGeometry args={[0.6, 0.8, 1.8, 8]} />
+          <meshStandardMaterial color="#4ade80" metalness={0.6} roughness={0.3} />
+        </mesh>
+        {/* Handle — torus arc on the back */}
+        <mesh position={[-0.5, 0.8, 0]} rotation={[0, 0, Math.PI / 4]}>
+          <torusGeometry args={[0.5, 0.08, 8, 16, Math.PI]} />
+          <meshStandardMaterial color="#22c55e" metalness={0.6} roughness={0.3} />
+        </mesh>
+        {/* Spout — tilted cylinder pointing forward-down */}
+        <mesh position={[0.8, 0.2, 0]} rotation={[0, 0, -0.8]}>
+          <cylinderGeometry args={[0.08, 0.15, 1.2, 6]} />
+          <meshStandardMaterial color="#22c55e" metalness={0.6} roughness={0.3} />
+        </mesh>
+        {/* Rose (sprinkler head) */}
+        <mesh position={[1.4, -0.3, 0]}>
+          <sphereGeometry args={[0.2, 6, 6]} />
+          <meshStandardMaterial color="#86efac" metalness={0.4} roughness={0.4} />
+        </mesh>
+        {/* Glow */}
+        <pointLight color="#4ade80" intensity={8} distance={15} />
+      </group>
+
+      {/* Water droplets */}
+      <instancedMesh ref={waterRef} args={[undefined as any, undefined as any, WATER_COUNT]}>
+        <sphereGeometry args={[1, 6, 6]} />
+        <meshBasicMaterial color="#60a5fa" transparent opacity={0.6} />
+      </instancedMesh>
+
+      {/* Ground splash ring — appears during pouring */}
+      <mesh position={[0, 0.05, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[1, 3.5, 32]} />
+        <meshBasicMaterial color="#60a5fa" transparent opacity={0.15} side={2} />
+      </mesh>
+    </>
+  );
+};
+
 // ═══════ STACKING GUIDE (center marker) ═══════
 const StackingGuide = () => {
   const ref = useRef<THREE.Group>(null!);
@@ -718,12 +1105,19 @@ const GameScene: React.FC<GameSceneProps> = ({
   onPhysicsUpdate,
   currentHeight,
   dropEffect,
+  flyingItems,
+  onFlyingComplete,
+  activeEffect,
+  chestOpenEffect,
+  wateringCanActive,
+  onWateringCanComplete,
 }) => {
   const handleUpdate = useCallback((h: number, f: boolean, s: boolean) => {
     onPhysicsUpdate(h, f, s);
   }, [onPhysicsUpdate]);
 
-  const dropHeight = Math.max(5, currentHeight + 4);
+  // Object hovers just above the tower top for gentle placement by default
+  const dropHeight = Math.max(2, currentHeight + 1.5);
 
   return (
     <SceneErrorBoundary>
@@ -754,6 +1148,7 @@ const GameScene: React.FC<GameSceneProps> = ({
             parts={obj.parts}
             position={obj.position}
             mass={obj.mass}
+            isHolder={obj.isHolder}
             onPickUp={!heldObject ? onPickUpStacked : undefined}
           />
         ))}
@@ -803,6 +1198,32 @@ const GameScene: React.FC<GameSceneProps> = ({
       {/* Drop smoke puff */}
       {dropEffect && <DropSmoke key={dropEffect.key} position={dropEffect.position} />}
 
+      {/* Chest explosion burst */}
+      {chestOpenEffect?.type === 'red' && (
+        <ExplosionBurst key={chestOpenEffect.key} position={chestOpenEffect.position} />
+      )}
+      {chestOpenEffect?.type === 'gold' && (
+        <SpawnSparkles key={chestOpenEffect.key} position={chestOpenEffect.position} />
+      )}
+      {chestOpenEffect?.type === 'super' && (
+        <SpawnSparkles key={chestOpenEffect.key} position={chestOpenEffect.position} />
+      )}
+
+      {/* Flying objects (auto-stack animation) */}
+      {flyingItems && flyingItems.length > 0 && onFlyingComplete && (
+        <FlyingObjects items={flyingItems} onComplete={onFlyingComplete} />
+      )}
+
+      {/* Watering can animation (superchest effect) */}
+      {wateringCanActive && onWateringCanComplete && (
+        <WateringCan towerHeight={currentHeight} onComplete={onWateringCanComplete} />
+      )}
+
+      {/* Freeze visual — blue tint on all stacked objects */}
+      {activeEffect?.type === 'freeze' && (
+        <pointLight position={[0, currentHeight / 2, 0]} color="#00ccff" intensity={4} distance={50} />
+      )}
+
       {/* Crumble effects */}
       <CrumbleEffects active={crumbleEffect} height={currentHeight} />
 
@@ -820,3 +1241,4 @@ const GameScene: React.FC<GameSceneProps> = ({
 };
 
 export default GameScene;
+export type { FlyingItem };

@@ -40,9 +40,11 @@ export function Physics({
     const world = new CANNON.World();
     world.gravity.set(gravity[0], gravity[1], gravity[2]);
     world.broadphase = new CANNON.NaiveBroadphase();
-    (world.solver as any).iterations = 5;
-    world.defaultContactMaterial.friction = 0.6;
-    world.defaultContactMaterial.restitution = 0.1;
+    (world.solver as any).iterations = 8;
+    world.defaultContactMaterial.friction = 0.8;
+    world.defaultContactMaterial.restitution = 0.05;
+    world.defaultContactMaterial.contactEquationStiffness = 1e8;
+    world.defaultContactMaterial.contactEquationRelaxation = 3;
     worldRef.current = world;
   }
 
@@ -105,7 +107,7 @@ interface CompoundBodyOptions {
  */
 export function useCompoundBody(
   optsFn: () => CompoundBodyOptions
-): [React.RefObject<THREE.Group | null>, PhysicsApi] {
+): [React.RefObject<THREE.Group | null>, PhysicsApi, React.RefObject<CANNON.Body | null>] {
   const world = useWorld();
   const groupRef = useRef<THREE.Group | null>(null);
   const bodyRef = useRef<CANNON.Body | null>(null);
@@ -161,7 +163,7 @@ export function useCompoundBody(
     createPhysicsApi(bodyRef as React.MutableRefObject<CANNON.Body>)
   ).current;
 
-  return [groupRef, api];
+  return [groupRef, api, bodyRef];
 }
 
 // ── usePlane hook ──

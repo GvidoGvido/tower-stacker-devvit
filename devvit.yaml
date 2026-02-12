@@ -1,5 +1,5 @@
 name: tower-stackerr
-version: 0.0.11
+version: 0.0.15
 description: >
   Tower Stacker is a daily 3D physics stacking game. Every day, all players
   get the same set of objects to build the tallest tower possible in 5 minutes.

@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import GameScene from './components/GameScene';
+import type { FlyingItem } from './components/GameScene';
 import { audioService } from './services/audioService';
-import { clearStore, physicsState } from './services/physicsStore';
-import { generateFloorObjects, generateSingleFloorObject, dailyLabel } from './services/objectGenerator';
-import { FloorObject, StackerObject, GameState } from './types';
+import { clearStore, physicsState, applyExplosion, freezeAllBodies, unfreezeAllBodies } from './services/physicsStore';
+import { generateFloorObjects, generateSingleFloorObject, generateHolderObject, generateSuperChest, dailyLabel } from './services/objectGenerator';
+import { FloorObject, StackerObject, GameState, ActiveEffect, GoldEffect, RedEffect } from './types';
 
 const GRACE_PERIOD_MS = 4000;
 const CRUMBLE_THRESHOLD = 2.5;
@@ -46,6 +47,10 @@ const App: React.FC = () => {
   const [dropShaking, setDropShaking] = useState(false);
   const [dropEffect, setDropEffect] = useState<DropEffect | null>(null);
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [activeEffect, setActiveEffect] = useState<ActiveEffect | null>(null);
+  const [flyingItems, setFlyingItems] = useState<FlyingItem[]>([]);
+  const [chestOpenEffect, setChestOpenEffect] = useState<{ position: [number, number, number]; type: 'gold' | 'red' | 'super'; key: number } | null>(null);
+  const [wateringCanActive, setWateringCanActive] = useState(false);
   const [gameState, setGameState] = useState<GameState>({
     height: 0,
     stabilityTime: 0,
@@ -80,6 +85,13 @@ const App: React.FC = () => {
   // Track last dropped object for impact smoke detection
   const lastDroppedIdRef = useRef<string | null>(null);
   const lastDroppedWasFallingRef = useRef(false);
+  const floorObjectsRef = useRef(floorObjects);
+  floorObjectsRef.current = floorObjects;
+  const freezeTimerRef = useRef<any>(null);
+  const holdersSpawnedRef = useRef(0);
+  const nextHolderAtRef = useRef(60); // first holder spawns at 4:00 remaining (60s played)
+  const superChestsSpawnedRef = useRef(0);
+  const nextSuperChestAtRef = useRef(90); // first superchest at ~1:30 played
 
   const isGameOver = gameState.status === 'gameover';
 
@@ -191,6 +203,28 @@ const App: React.FC = () => {
           }
           return 0;
         }
+        // Spawn support holders periodically (max 4 per game)
+        const elapsed = GAME_DURATION - (prev - 1);
+        if (holdersSpawnedRef.current < 4 && elapsed >= nextHolderAtRef.current) {
+          holdersSpawnedRef.current++;
+          nextHolderAtRef.current += 70; // ~every 70 seconds
+          setFloorObjects(fo => {
+            const existingPositions = fo.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+            return [...fo, generateHolderObject(existingPositions)];
+          });
+          setTipMessage('A SUPPORT HOLDER appeared! Use it to brace your tower from the sides!');
+        }
+
+        // Spawn superchest once per game
+        if (superChestsSpawnedRef.current < 1 && elapsed >= nextSuperChestAtRef.current) {
+          superChestsSpawnedRef.current++;
+          setFloorObjects(fo => {
+            const existingPositions = fo.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+            return [...fo, generateSuperChest(existingPositions)];
+          });
+          setTipMessage('\u2B50 A SUPER CHEST appeared! Open it for a massive boost! \u2B50');
+        }
+
         return prev - 1;
       });
     }, 1000);
@@ -371,26 +405,236 @@ const App: React.FC = () => {
     };
   }, [gameState.isCrumbling, isGameOver]);
 
+  // ── Chest opening logic ──
+  const openChest = useCallback((chest: FloorObject) => {
+    const isGold = chest.chestType === 'gold';
+
+    // Visual + sound
+    setChestOpenEffect({ position: chest.floorPosition, type: chest.chestType!, key: Date.now() });
+    setDropShaking(true);
+    setTimeout(() => setDropShaking(false), 400);
+
+    if (chest.chestType === 'super') {
+      audioService.playSuperChest();
+      setTipMessage('\u2B50 SUPER CHEST: The magic watering can grows your tower! \u2B50');
+      setActiveEffect({ type: 'auto_stack', label: '\u{1F4A7} GROWING!', expiresAt: Date.now() + 5000 });
+      setWateringCanActive(true);
+
+      // Replenish a regular object to replace the chest
+      setFloorObjects(prev => {
+        const existingPositions = prev.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+        const newObj = generateSingleFloorObject(existingPositions);
+        return [...prev, newObj];
+      });
+      return;
+    }
+
+    if (isGold) {
+      audioService.playChestGold();
+      const effect: GoldEffect = chest.goldEffect || 'bonus_points';
+
+      switch (effect) {
+        case 'bonus_points':
+          setGameState(prev => ({
+            ...prev,
+            stackingPoints: prev.stackingPoints + 200,
+            totalPoints: prev.totalPoints + 200,
+          }));
+          setTipMessage('Gold Chest: +200 BONUS POINTS!');
+          setActiveEffect({ type: 'bonus_points', label: '+200 PTS', expiresAt: Date.now() + 3000 });
+          break;
+
+        case 'time_bonus':
+          setTimeRemaining(prev => prev + 30);
+          setTipMessage('Gold Chest: +30 SECONDS added to the clock!');
+          setActiveEffect({ type: 'time_bonus', label: '+30 SEC', expiresAt: Date.now() + 3000 });
+          break;
+
+        case 'freeze':
+          freezeAllBodies();
+          audioService.playFreeze();
+          setTipMessage('Gold Chest: TOWER FROZEN for 35 seconds! Build freely!');
+          setActiveEffect({ type: 'freeze', label: 'FROZEN', expiresAt: Date.now() + 35000 });
+          if (freezeTimerRef.current) clearTimeout(freezeTimerRef.current);
+          freezeTimerRef.current = setTimeout(() => {
+            unfreezeAllBodies();
+            setActiveEffect(null);
+            setTipMessage('Tower unfrozen! Be careful!');
+          }, 35000);
+          break;
+
+        case 'auto_stack': {
+          audioService.playAutoStack();
+          // Build a stable pre-made tower section: 4-5 uniform blocks in a pyramid-like arrangement
+          // Bottom layer: 2x2 blocks, top layer: 1 block centered
+          const baseHeight = currentHeightRef.current + 1;
+          const blockSize = 1.4;
+          const blockParts = [
+            { type: 'box' as const, args: [blockSize, blockSize, blockSize], position: [0, blockSize / 2, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], color: '#fbbf24' },
+          ];
+
+          // Positions: 2x2 base + 1 on top
+          const arrangements: [number, number, number][] = [
+            [-blockSize * 0.52, baseHeight, -blockSize * 0.52],
+            [blockSize * 0.52, baseHeight, -blockSize * 0.52],
+            [-blockSize * 0.52, baseHeight, blockSize * 0.52],
+            [blockSize * 0.52, baseHeight, blockSize * 0.52],
+            [0, baseHeight + blockSize * 1.05, 0], // centered on top
+          ];
+
+          // Pick random floor positions as visual start points for the fly-in
+          const flyFromPositions: [number, number, number][] = [
+            [-15, 0, -12], [14, 0, -10], [-12, 0, 13], [13, 0, 11], [0, 0, -16],
+          ];
+
+          const items: FlyingItem[] = arrangements.map((endPos, i) => ({
+            id: `autostack-${Date.now()}-${i}`,
+            parts: blockParts.map(p => ({ ...p, color: ['#fbbf24', '#f59e0b', '#d97706', '#b45309', '#fcd34d'][i] })),
+            startPos: flyFromPositions[i],
+            endPos,
+          }));
+
+          setFlyingItems(items);
+          setTipMessage('Gold Chest: AUTO-STACK! A ready-made tower section incoming!');
+          setActiveEffect({ type: 'auto_stack', label: 'AUTO-STACK', expiresAt: Date.now() + 3000 });
+          break;
+        }
+      }
+    } else {
+      // Red chest
+      audioService.playChestRed();
+      const effects: RedEffect[] = ['explosion', 'explosion', 'explosion', 'time_penalty']; // 75% explosion, 25% time loss
+      const effect = effects[Math.floor(Math.random() * effects.length)];
+
+      switch (effect) {
+        case 'explosion':
+          setTipMessage('Red Chest: EXPLOSION! Your tower is under attack!');
+          setActiveEffect({ type: 'explosion', label: 'BOOM!', expiresAt: Date.now() + 3000 });
+          // Apply explosion from center of tower
+          setTimeout(() => {
+            applyExplosion([0, currentHeightRef.current / 2, 0], 15);
+          }, 200);
+          break;
+
+        case 'time_penalty':
+          setTimeRemaining(prev => Math.max(10, prev - 30));
+          setTipMessage('Red Chest: -30 SECONDS lost from the clock!');
+          setActiveEffect({ type: 'time_penalty', label: '-30 SEC', expiresAt: Date.now() + 3000 });
+          break;
+      }
+    }
+
+    // Replenish a regular object to replace the chest
+    setFloorObjects(prev => {
+      const existingPositions = prev.map(o => [o.floorPosition[0], o.floorPosition[2]] as [number, number]);
+      const newObj = generateSingleFloorObject(existingPositions);
+      return [...prev, newObj];
+    });
+  }, []);
+
+  // ── Auto-stack flying animation complete ──
+  const handleFlyingComplete = useCallback(() => {
+    const items = [...flyingItems];
+    setFlyingItems([]);
+
+    // Convert flying items into stacked objects
+    const newStackedObjs: StackerObject[] = items.map(item => ({
+      id: item.id,
+      name: 'Auto-Stack Block',
+      parts: item.parts,
+      mass: 1,
+      position: item.endPos,
+    }));
+
+    setStackedObjects(prev => [...prev, ...newStackedObjs]);
+    setGameState(gs => ({
+      ...gs,
+      stackingPoints: gs.stackingPoints + newStackedObjs.length * 25,
+      objectCount: gs.objectCount + newStackedObjs.length,
+      totalPoints: gs.totalPoints + newStackedObjs.length * 25,
+    }));
+
+    graceUntilRef.current = Date.now() + GRACE_PERIOD_MS + 2000; // extra grace for the auto-stacked section to settle
+    setTipMessage('Auto-stack complete! Build on top of it!');
+  }, [flyingItems]);
+
+  // ── Watering can animation complete — grow 6 immovable foundation blocks ──
+  const handleWateringCanComplete = useCallback(() => {
+    setWateringCanActive(false);
+
+    // All 6 blocks appear at once as a solid, immovable platform.
+    // mass=0 in cannon-es means static body — they cannot be pushed,
+    // knocked over, or affected by anything. The ultimate foundation.
+    const W = 2.8, H = 1.8, D = 2.8;
+    const COLORS = ['#4ade80', '#22c55e', '#16a34a', '#86efac', '#34d399', '#a7f3d0'];
+    const colOffsets = [-(W * 0.98), 0, W * 0.98];
+    const rowOffsets = [-(D * 0.49), D * 0.49];
+
+    const positions: [number, number, number][] = [];
+    for (const rz of rowOffsets) {
+      for (const cx of colOffsets) {
+        positions.push([cx, H / 2, rz]);
+      }
+    }
+
+    const newBlocks: StackerObject[] = positions.map((pos, i) => ({
+      id: `watercan-${Date.now()}-${i}`,
+      name: 'Foundation Block',
+      parts: [{
+        type: 'box' as const,
+        args: [W, H, D],
+        position: [0, H / 2, 0] as [number, number, number],
+        rotation: [0, 0, 0] as [number, number, number],
+        color: COLORS[i],
+      }],
+      mass: 0, // static body — completely immovable, the perfect foundation
+      position: pos,
+    }));
+
+    setStackedObjects(prev => [...prev, ...newBlocks]);
+    setGameState(gs => ({
+      ...gs,
+      stackingPoints: gs.stackingPoints + 200,
+      objectCount: gs.objectCount + 6,
+      totalPoints: gs.totalPoints + 200,
+    }));
+    // Very long grace — nothing should crumble from this, it's pure support
+    graceUntilRef.current = Date.now() + GRACE_PERIOD_MS + 10000;
+    setTipMessage('An unbreakable foundation has grown! Build on top of it!');
+  }, []);
+
+  // ── Clear expired active effects ──
+  useEffect(() => {
+    if (!activeEffect || activeEffect.type === 'freeze') return; // freeze has its own timer
+    if (activeEffect.expiresAt <= 0) return;
+    const timeout = setTimeout(() => setActiveEffect(null), activeEffect.expiresAt - Date.now());
+    return () => clearTimeout(timeout);
+  }, [activeEffect]);
+
   // ── Pick up floor object ──
   const handlePickUp = useCallback((objectId: string) => {
     if (heldObjectRef.current || isGameOver) return;
 
-    setFloorObjects(prev => {
-      const obj = prev.find(o => o.id === objectId);
-      if (!obj) return prev;
+    const obj = floorObjectsRef.current.find(o => o.id === objectId);
+    if (!obj) return;
 
-      setHeldObject(obj);
-      setTipMessage(`Holding: ${obj.name} — Tap to place, or PUT BACK to cancel`);
-      audioService.playPickup();
+    // Chests — open instead of picking up
+    if (obj.isChest && (obj.chestType === 'gold' || obj.chestType === 'red' || obj.chestType === 'super')) {
+      setFloorObjects(prev => prev.filter(o => o.id !== objectId));
+      openChest(obj);
+      if (!musicOn) { audioService.startMusic(); setMusicOn(true); }
+      return;
+    }
 
-      if (!musicOn) {
-        audioService.startMusic();
-        setMusicOn(true);
-      }
-
-      return prev.filter(o => o.id !== objectId);
-    });
-  }, [isGameOver, musicOn]);
+    // Normal pickup (holders are picked up just like any other shape)
+    setFloorObjects(prev => prev.filter(o => o.id !== objectId));
+    setHeldObject(obj);
+    setTipMessage(obj.isHolder
+      ? `Holding: ${obj.name} — Place it, then hover to rotate!`
+      : `Holding: ${obj.name} — Move over tower & tap to place, or quick-tap to drop`);
+    audioService.playPickup();
+    if (!musicOn) { audioService.startMusic(); setMusicOn(true); }
+  }, [isGameOver, musicOn, openChest]);
 
   // ── Pick up a stacked (physics) object ──
   const handlePickUpStacked = useCallback((objectId: string) => {
@@ -406,9 +650,10 @@ const App: React.FC = () => {
         parts: obj.parts,
         floorPosition: [0, 0, 0],
         floorRotation: 0,
+        isHolder: obj.isHolder,
       };
       setHeldObject(held);
-      setTipMessage(`Picked up: ${obj.name} — Tap to reposition, or PUT BACK`);
+      setTipMessage(`Picked up: ${obj.name} — Tap to place!`);
       audioService.playPickup();
 
       setGameState(gs => ({
@@ -434,8 +679,9 @@ const App: React.FC = () => {
       id: held.id,
       name: held.name,
       parts: held.parts,
-      mass: 1,
+      mass: held.isHolder ? 8 : 1, // holders are heavy solid supports
       position,
+      isHolder: held.isHolder,
     };
 
     setStackedObjects(prev => [...prev, newObj]);
@@ -568,6 +814,16 @@ const App: React.FC = () => {
     lastDroppedWasFallingRef.current = false;
     setDropEffect(null);
     setScreenshotUrl(null);
+    setActiveEffect(null);
+    setFlyingItems([]);
+    setChestOpenEffect(null);
+    if (freezeTimerRef.current) { clearTimeout(freezeTimerRef.current); freezeTimerRef.current = null; }
+    try { unfreezeAllBodies(); } catch (_) {}
+    holdersSpawnedRef.current = 0;
+    nextHolderAtRef.current = 60;
+    superChestsSpawnedRef.current = 0;
+    nextSuperChestAtRef.current = 90;
+    setWateringCanActive(false);
     setTimeRemaining(GAME_DURATION);
 
     setGameState({
@@ -620,6 +876,12 @@ const App: React.FC = () => {
         onPhysicsUpdate={handlePhysicsUpdate}
         currentHeight={currentHeight}
         dropEffect={dropEffect}
+        flyingItems={flyingItems.length > 0 ? flyingItems : undefined}
+        onFlyingComplete={handleFlyingComplete}
+        activeEffect={activeEffect}
+        chestOpenEffect={chestOpenEffect}
+        wateringCanActive={wateringCanActive}
+        onWateringCanComplete={handleWateringCanComplete}
       />
 
       {/* ══════════ TIMER — Top Center ══════════ */}
@@ -630,6 +892,22 @@ const App: React.FC = () => {
             {formatTime(timeRemaining)}
           </div>
         </div>
+        {/* Active effect indicator */}
+        {activeEffect && (
+          <div className={`mt-1 ps2-dialog px-3 py-1 text-center animate-pulse ${
+            activeEffect.type === 'freeze' ? 'border-cyan-400' :
+            activeEffect.type === 'explosion' || activeEffect.type === 'time_penalty' ? 'border-red-400' :
+            'border-yellow-400'
+          }`}>
+            <div className={`retro-text text-[8px] sm:text-[10px] font-black ${
+              activeEffect.type === 'freeze' ? 'text-cyan-300' :
+              activeEffect.type === 'explosion' || activeEffect.type === 'time_penalty' ? 'text-red-300' :
+              'text-yellow-300'
+            }`}>
+              {activeEffect.label}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ══════════ HUD — Top Left: Stats ══════════ */}
@@ -740,7 +1018,7 @@ const App: React.FC = () => {
               </div>
               <div className="text-[10px] sm:text-sm leading-snug font-bold">{tipMessage}</div>
             </div>
-            {/* Cancel button — visible when holding (essential for mobile) */}
+            {/* Cancel button — when holding an object */}
             {heldObject && (
               <button
                 onClick={handleCancelPickup}
